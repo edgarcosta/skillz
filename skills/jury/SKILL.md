@@ -12,6 +12,9 @@ A jury is several models answering one question independently, none of them seei
 - A design decision with more than one defensible answer: a target, a layout, a check method, a trade-off between two costs.
 - A review or revision loop that reached its round cap with a question still open. The calling skill says what to ask.
 - Any question the user sends to the jury by name.
+- A blocked question with more than one defensible answer that the user's standing instruction sends to the jury before it reaches them.
+
+The session that talks to the user convenes the jury. A dispatched subagent or headless worker that reaches such a question returns the question, its facts and its options as alternatives to its dispatcher, and stops there.
 
 A question with one right answer gets no jury. A fact, a measurement, or something the code or the documentation settles is looked up, not voted on.
 
@@ -55,11 +58,20 @@ Supply every source label exactly once with `--label`, covering the whole file a
 
 The reader sees only that prompt, without conversation history, decision records, recommendations or juror replies. Request another family from the dispatcher; `local.md`, when present, binds the command and family metadata. If no second family is available or the reader command fails, record the blocker and leave the panel undispatched. Capture stdout alone as REPLY, with stderr and harness banners separate. Take the reader's family from dispatch metadata, never from its reply, and give the author's family in the same vocabulary.
 
-Create a new output directory for every read, preserving all earlier output. Run `brief` again for every read. Write that read's PROMPT and CHECK.json inside its directory. `record` stores the raw reply, labels, results, normalized families and exact question digest. Exit 0 records an all-label pass; exit 1 records a lean. Revise a leaning question and submit the whole revised file to a fresh read until every label passes, with no iteration cap. Keep each reader's output unchanged as evidence.
+Create a new output directory for every read, preserving all earlier output. Run `brief` again for every read. Write that read's PROMPT, CHECK.json and a copy of the exact question it read inside its directory. `record` stores the raw reply, labels, results, normalized families and exact question digest. Exit 0 records an all-label pass; exit 1 records a lean. Revise a leaning question and submit the whole revised file to a fresh read. Keep each reader's output unchanged as evidence.
 
-Exit 2 means invalid input or I/O failure and leaves an existing record unchanged. For a malformed reply on either an initial or revised question, obtain one fresh read. If that read is also malformed, record the blocker and leave the panel undispatched. Correct other input or I/O errors before retrying.
+Exit 2 means invalid input or I/O failure and leaves an existing record unchanged. For a malformed reply on either an initial or revised question, obtain one fresh read. If that read is also malformed, record the blocker and leave the panel undispatched. Correct other input or I/O errors before retrying. Malformed replies produce no CHECK.json and never count as leaning reads.
 
 Run `verify` immediately before dispatching the panel on those exact question bytes. Exit 0 permits dispatch; exit 1 means failed, stale or otherwise unusable evidence; exit 2 means malformed input or I/O failure. Editing any question invalidates the whole-file pass. Keep the sent question and its check with the run; a later read cannot certify an earlier dispatch.
+
+**The cap.** After the third valid leaning read, stop revising and build the capped record from the three reads, in read order:
+
+```text
+python3 -B <this directory>/scripts/jury-question.py cap QUESTION --policy vote-on-agreement [--label LABEL ...] --read QUESTION1 CHECK1.json --read QUESTION2 CHECK2.json --read QUESTION3 CHECK3.json -o CAPPED.json
+python3 -B <this directory>/scripts/jury-question.py verify --capped QUESTION CAPPED.json
+```
+
+Each `--read` pairs a read's saved question copy with its CHECK.json; the third copy is the current QUESTION, byte for byte. Dispatch the panel on the current question only after `verify --capped` exits 0; it prints that framing did not pass. Exit 1 or 2 has the meanings above and leaves the panel undispatched. Use CAPPED.json wherever the run's CHECK.json goes. The verdict below then applies as usual, the run stays marked for review because framing did not pass, and the card's Context quotes all three readers' objections.
 
 ## Dispatch and collect
 
@@ -69,15 +81,22 @@ Check every reply for the sentinel line. A reply without it was truncated: repor
 
 ## Authority and provisional rulings
 
-An instruction to let the jury decide grants authority for the stated decision or workflow.
-A calling skill's standing grant also delegates authority.
-Report-only use and "I will rule" keep the ruling with the user.
-Independent approval boundaries still apply, including memory-review's explicit accept/apply step.
+Every run has one authority, saved with its sources on the first record:
 
-With delegated authority, an option picked by more than half of the replying jurors is the provisional ruling.
-Otherwise, choose the most-picked option cheapest to undo and record why.
-Count a conditional pick only after checking its condition; with no eligible pick, report the blocker.
-The session applies the panel result without casting a vote: record it before acting, then proceed.
+- **delegated**: a standing instruction that sends blocked questions to the jury, an instruction to let the jury decide a stated decision or workflow, or a calling skill's standing grant.
+- **split-grant**: a grant whose own wording covers a split, saved with that wording and its time. A standing grant covers a split only when its text says so; bead-orchestration's, review-loop's and harden-plan's do not.
+- **advisory**: the ruling stays with the user. Report-only use and "I will rule" are advisory.
+
+The user's independent approval boundaries still apply, including memory-review's explicit accept/apply step; `local.md`, when present, lists the others.
+
+`decision-review verdict` decides agreement from the recorded picks, the authority and the framing evidence; its `--help` gives the arithmetic. On a full four-seat panel, three picks for one option is agreement and two against two is a split; the verdict settles every other case. Count a conditional pick only after checking its condition, giving the checked evidence in the ruling's `conditions_met`. Leave each provisional option null for the verdict to fill, except under a split grant: there, nominate the most-picked option cheapest to undo and say why in the provisional text.
+A split grant that arrives after the first record gives each held card with a null option that nomination; a provisional ruling already applied stays unchanged.
+
+- **Exit 0**: every card proceeds. Copy each returned option into the ruling, save it with `decision-review record`, then apply it. The card goes on the session's page for optional review; work does not wait for it.
+- **Exit 3**: at least one card waits. Save that card with `decision-review record`, its provisional option null, and put it on the page with a ruling line starting `Not applied`; `now` names it as waiting for the user. Continue independent work, meaning every task that does not depend on it, and apply the run's proceeding cards as for exit 0. A review loop at its round cap ends with that finding open and its card waiting.
+- **Exit 2**: invalid input or I/O. Correct it and rerun; nothing is authorized meanwhile.
+
+The session applies the panel result without casting a vote. Each question goes on the page once; chat points to its card.
 
 ## Relay and record
 
@@ -86,7 +105,7 @@ Send cards with multiple decisions through handback-tracker's jury converter, wi
 Report each decision as a self-contained card for ruling or later review, in this order:
 
 1. **Heading**: the decision in one line. When one message walks through several decisions, number them: "Decision 5 of 12: ...".
-2. **Context**: one paragraph a reader with no memory of the session can follow: what the thing is, what changed, and which constraint forces the choice. Take it from the question file, define every name on first use, and link every pull request and issue the card names, using a full URL or a Markdown link whose label says what it is.
+2. **Context**: one paragraph a reader with no memory of the session can follow: what the thing is, what changed, and which constraint forces the choice. Take it from the question file, define every name on first use, and link every pull request and issue the card names, using a full URL or a Markdown link whose label says what it is. On a capped run, end it by saying framing did not pass after three reads and quoting all three readers' objections, each reader's leaning line word for word.
 3. **Question**: the exact sent question text, on every card, after Context and before Options.
 4. **Options**: the lettered options, one line each, with their endorsers beside them. Follow handback-tracker for support recovery, conditional marks, recommendation labels and distinct endorsement formatting. A juror's "new" pick joins the list under the next letter, marked with the juror who proposed it. Show any recommendation text beyond the option letter once below the options.
 5. **Jury**: one line per juror, in alphabetical order: its name, then its PICK and REASON lines copied word for word. Every juror keeps its line: a reply with no PICK line reads "no pick line", a truncated reply "truncated", a failed command "no reply, exit <code>" followed by the command and the last line of its error output. Then at most one agreement line, for a point every juror who replied makes in its own text, with the count: "All four keep the uninstall cleanup, so D is out."

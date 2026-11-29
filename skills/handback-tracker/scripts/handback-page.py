@@ -16,6 +16,11 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import quote
 
+try:
+    from markdown_it import MarkdownIt
+except ImportError:
+    MarkdownIt = None
+
 
 REPO = r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}(?:#|$))[A-Za-z0-9_.][A-Za-z0-9_.-]*"
 LINK = re.compile(
@@ -48,6 +53,13 @@ def read_source(path):
             return source.read()
     except (OSError, UnicodeError) as error:
         raise Usage("cannot read %s: %s" % (path, error)) from error
+
+
+def preview_html(path):
+    source = read_source(path)
+    if MarkdownIt is None:
+        return '<pre>\n%s</pre>' % esc(source)
+    return MarkdownIt("commonmark", {"html": False}).enable("table").render(source)
 
 
 def command_hash(command):
@@ -138,6 +150,14 @@ def validate(state, render=False):
             if not isinstance(step.get(field), str) or not step[field].strip():
                 raise Usage("done %s %s missing %s" % (step["kind"], sid, field))
         if step["kind"] == "command":
+            if "previews" in step:
+                if not isinstance(step["previews"], list) or not step["previews"]:
+                    raise Usage("command previews must be a nonempty list: " + sid)
+                for preview in step["previews"]:
+                    if not isinstance(preview, dict) or not isinstance(preview.get("title"), str) or not preview["title"].strip():
+                        raise Usage("command preview needs a nonempty title: " + sid)
+                    if not isinstance(preview.get("path"), str) or not Path(preview["path"]).is_absolute():
+                        raise Usage("command preview needs an absolute path: " + sid)
             if step["status"] == "open":
                 for field in ("where", "why", "success", "command"):
                     if not isinstance(step.get(field), str) or not step[field].strip():
@@ -208,7 +228,6 @@ def validate(state, render=False):
         if not isinstance(item, dict) or not isinstance(item.get("title"), str) or not item["title"].strip() or not isinstance(item.get("text"), str):
             raise Usage("appendix items need a nonempty title and source text")
     step_ids = {step["id"] for step in state["steps"]}
-    positions = {step["id"]: index for index, step in enumerate(ordered_steps(state, "open"))}
     grouped = set()
     for group in state.get("groups", []):
         if not isinstance(group, dict) or not isinstance(group.get("title"), str) or not group["title"].strip():
@@ -220,9 +239,6 @@ def validate(state, render=False):
             if not isinstance(sid, str) or sid not in step_ids or sid in grouped:
                 raise Usage("missing or repeated group step: " + str(sid))
             grouped.add(sid)
-        indices = sorted(positions[sid] for sid in members if sid in positions)
-        if indices and indices[-1] - indices[0] + 1 != len(indices):
-            raise Usage("open group steps must be adjacent in display order: " + group["title"])
     prose(state)
 
 
@@ -502,21 +518,19 @@ def jury_html(step, text):
 
 def open_entries(state):
     steps = ordered_steps(state, "open")
-    groups = {sid: index for index, group in enumerate(state.get("groups", [])) for sid in group["steps"]}
-    visible = any(step["id"] in groups for step in steps)
-    numbers = {step["id"]: step["num"] for step in state["steps"]}
-    previous = object()
-    for step in steps:
-        group = groups.get(step["id"])
-        if visible and group != previous:
-            if group is None:
-                yield "Other steps", step["num"], None
-            else:
-                title = state["groups"][group]["title"]
-                num = min(numbers[sid] for sid in state["groups"][group]["steps"])
-                yield title, num, None
+    grouped = set()
+    for group in state.get("groups", []):
+        members = [step for step in steps if step["id"] in group["steps"]]
+        if members:
+            yield group["title"], min(step["num"] for step in members), None
+            for step in members:
+                yield None, step["num"], step
+                grouped.add(step["id"])
+    ungrouped = sorted((step for step in steps if step["id"] not in grouped), key=lambda step: step["num"])
+    if grouped and ungrouped:
+        yield "Other steps", ungrouped[0]["num"], None
+    for step in ungrouped:
         yield None, step["num"], step
-        previous = group
 
 
 def fence_for(text, minimum=3):
@@ -590,6 +604,10 @@ def step_html(step, text):
                        for field, label in (("where", "Where"), ("why", "Why"), ("success", "Success")) if step.get(field))
         if step.get("time"):
             body += '<p><strong>Time:</strong> %s</p>' % text(step["time"])
+        if not finished:
+            for preview in step.get("previews", []):
+                body += '<details class="appendix"><summary>%s</summary><div class="preview">%s</div></details>' % (
+                    text(preview["title"]), preview_html(preview["path"]))
         if step.get("command"):
             copy = '' if finished else '<button type="button" class="copy">Copy command</button>'
             body += '<div class="command">%s<pre>\n%s</pre></div>' % (copy, esc(step["command"]))
@@ -695,7 +713,7 @@ def decision_md(step, text):
 def render_md(state):
     text = lambda value: linked_text(value, state.get("repo"), markdown=True)
     lines = ["# " + text(state["title"]), "", prose_md(state["goal"], text), "",
-             prose_md(state["now"], text, "Now"), "", "Updated: " + text(state["updated"]), "", "## Your turn", ""]
+             prose_md(state["now"], text, "Now"), "", "Updated: " + text(state["updated"]), "", "## Needs you", ""]
     entries = list(open_entries(state))
     heading = "####" if any(step is None for title, num, step in entries) else "###"
     for title, num, step in entries:
@@ -708,6 +726,8 @@ def render_md(state):
                 if step.get(field):
                     lines += [prose_md(step[field], text, label) if field in ("why", "success") else
                               label + ": " + text(step[field]), ""]
+            for preview in step.get("previews", []):
+                lines += [text(preview["title"]), ""] + ["> " + line for line in read_source(preview["path"]).splitlines()] + [""]
             lines += fenced(step["command"], "bash")
             lines += ["Reply in chat with the step number.", ""]
         else:

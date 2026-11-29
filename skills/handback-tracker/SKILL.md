@@ -10,6 +10,8 @@ an action behind their credentials, or a decision. This skill covers both tracke
 page and a Markdown file.
 
 Keep one page per conversation: handbacks, jury cards and plan summaries share its source state.
+Under "Needs you", show open steps grouped in state order with their headings, then ungrouped steps by number.
+Keep completed steps below.
 For document feedback, put each contested point on that page as a decision card, through `jury` when delegated.
 The session revises the working document; never ask the user to edit or comment on the document.
 A deliverable requested as a page is linked from the session's page; working files remain linked evidence.
@@ -41,9 +43,12 @@ The JSON fields are:
   Refer to steps as "step 3". URLs, `[label](url)` and `owner/name#N` link on every page.
 - Each step: stable `id` and positive integer `num`, `kind` (`command` or `decision`),
   `status` (`open` or `done`), `title`. Optional `priority`, a positive integer with 1 most important,
-  lists open steps by priority, then `num`, with unprioritized steps last; numbers do not change.
+  orders open members within each group by priority, then `num`, with unprioritized members last; numbers do not change.
 - Open command: `where`, `why`, `success`, `command`; optional `time` when over a minute.
   Finished command: `result`.
+- A command that posts text (a PR body, comment, review, issue, or message) carries `previews`, a list of
+  `{"title", "path"}` with absolute paths; the page renders each file above the command.
+  The command posts straight from that file, so the preview is where the user reads the text.
 - Open decision: `recommendation`, with the alternative in one sentence;
   `options` as objects with `id` and `label`; `replies` maps note ids to your answers.
   Optional `context` explains the choice without chat context.
@@ -71,8 +76,8 @@ The JSON fields are:
 - Optional `appendix`: objects with nonempty `title` and source `text`, shown after Side notes.
   HTML keeps each source in a closed disclosure; Markdown uses text fences.
 - Optional `groups`: objects with nonempty `title` and nonempty `steps` lists of step ids.
-  Open members are adjacent in the open-step order, and members occur in only one group.
-  Only groups with open members have headings; other open runs read Other steps.
+  Each group's open members render together, and members occur in only one group.
+  Groups with open members appear in state order; ungrouped open steps follow under one Other steps heading.
 - `after`: objects with `num`, `owner` (`You`, `Me`, `You, maybe`), `title`, and optional
   `id` to preserve the number on promotion to a step. Commands wait until their inputs exist.
 - `sessions`: objects with `session`, `owns`, `state`; shown when there is more than one.

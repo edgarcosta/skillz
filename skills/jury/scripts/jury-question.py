@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and verify a blind neutrality read. Exit 0: pass; 1: lean/unusable; 2: invalid input or I/O."""
+"""Prepare and verify blind framing reads. Exit 0: pass or usable cap; 1: lean/unusable; 2: invalid input or I/O."""
 
 import argparse
 import hashlib
@@ -83,14 +83,63 @@ def verify(question, check):
                  check.get("question_sha256") == hashlib.sha256(question).hexdigest()) else 1
 
 
+def make_check(question, labels, raw, author, reader):
+    labels = labels_checked(labels)
+    author, reader = family(author), family(reader)
+    if author == reader:
+        raise ValueError("author and reader must come from different model families")
+    parsed = results(raw, labels)
+    return dict(version=1, question_sha256=hashlib.sha256(question).hexdigest(),
+                labels=labels, raw_reply=raw, results=parsed, author_family=author,
+                reader_family=reader, passed=all(row["verdict"] == "no lean" for row in parsed))
+
+
+def capped_record(question, labels, reads, policy):
+    if policy != "vote-on-agreement" or not isinstance(labels, list):
+        raise ValueError("cap needs the vote-on-agreement policy and a label inventory")
+    if not isinstance(reads, list) or len(reads) != 3:
+        raise ValueError("cap needs exactly three valid leaning reads")
+    for read in reads:
+        if not isinstance(read, dict) or not isinstance(read.get("question_text"), str):
+            raise ValueError("each read needs its saved question text")
+        check = read.get("check")
+        if (not isinstance(check, dict) or type(check.get("version")) is not int or
+                not isinstance(check.get("raw_reply"), str)):
+            raise ValueError("each read needs a version-1 check and its raw reply")
+        expected = make_check(read["question_text"].encode("utf-8"), labels, check["raw_reply"],
+                              check.get("author_family"), check.get("reader_family"))
+        if check != expected or check.get("passed") is not False:
+            raise ValueError("each check must match its saved question and labels and report a lean")
+    if len({json.dumps(read["check"], sort_keys=True) for read in reads}) != len(reads):
+        raise ValueError("each of the three reads must be distinct evidence")
+    if reads[-1]["question_text"].encode("utf-8") != question:
+        raise ValueError("latest question must match the third read's exact bytes")
+    return dict(version=1, kind="capped", policy=policy, labels=labels,
+                question_text=question.decode("utf-8"), question_sha256=check["question_sha256"],
+                author_family=check["author_family"], reader_family=check["reader_family"],
+                passed=False, review_required=True, reads=reads)
+
+
+def verify_capped(question, check):
+    try:
+        if not isinstance(check, dict) or type(check.get("version")) is not int:
+            return 1
+        expected = capped_record(question, check.get("labels"), check.get("reads"), check.get("policy"))
+        return 0 if check == expected else 1
+    except (TypeError, ValueError):
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("brief", "record", "verify"):
+    for name in ("brief", "record", "cap", "verify"):
         command = commands.add_parser(name)
         command.add_argument("question", type=Path)
         if name == "verify":
             command.add_argument("check", type=Path)
+            command.add_argument("--capped", action="store_true",
+                                 help="verify capped evidence for dispatch; framing did not pass")
         else:
             command.add_argument("--label", action="append", default=[], help="source label; repeat for every question")
             command.add_argument("-o", "--output", required=True, type=Path)
@@ -98,28 +147,43 @@ def main():
             command.add_argument("--author-family", required=True)
             command.add_argument("--reader-family", required=True)
             command.add_argument("--reply", required=True, type=Path, help="reader stdout only")
+        if name == "cap":
+            command.add_argument("--policy", required=True, choices=("vote-on-agreement",))
+            command.add_argument("--read", action="append", nargs=2, default=[], type=Path,
+                                 metavar=("QUESTION", "CHECK"), help="saved question and check; repeat three times in read order")
     args = parser.parse_args()
     try:
         question = args.question.read_bytes()
         text = question.decode("utf-8")
         if args.command == "verify":
-            return verify(question, json.loads(args.check.read_bytes().decode("utf-8")))
-        labels = labels_checked(args.label)
+            check = json.loads(args.check.read_bytes().decode("utf-8"))
+            if not args.capped:
+                return verify(question, check)
+            status = verify_capped(question, check)
+            if status == 0:
+                print("Capped evidence permits panel dispatch; framing did not pass. Review is required.")
+            return status
+        if args.command == "cap":
+            labels = labels_checked(args.label)
+            reads = [dict(question_text=saved.read_bytes().decode("utf-8"),
+                          check=json.loads(check.read_bytes().decode("utf-8")))
+                     for saved, check in args.read]
+            try:
+                check = capped_record(question, labels, reads, args.policy)
+            except (TypeError, ValueError) as error:
+                print("jury-question: " + str(error), file=sys.stderr)
+                return 1
+            atomic_write(args.output, json.dumps(check, indent=2, ensure_ascii=False) + "\n")
+            return 0
         if args.command == "brief":
+            labels = labels_checked(args.label)
             atomic_write(args.output, INSTRUCTION + "\nLabels: " +
                          (", ".join(labels) if labels else "(unlabelled)") + "\n\n" + text)
             return 0
-        author, reader = family(args.author_family), family(args.reader_family)
-        if author == reader:
-            raise ValueError("author and reader must come from different model families")
         raw = args.reply.read_bytes().decode("utf-8")
-        parsed = results(raw, labels)
-        passed = all(row["verdict"] == "no lean" for row in parsed)
-        check = dict(version=1, question_sha256=hashlib.sha256(question).hexdigest(),
-                     labels=labels, raw_reply=raw, results=parsed, author_family=author,
-                     reader_family=reader, passed=passed)
+        check = make_check(question, args.label, raw, args.author_family, args.reader_family)
         atomic_write(args.output, json.dumps(check, indent=2, ensure_ascii=False) + "\n")
-        return 0 if passed else 1
+        return 0 if check["passed"] else 1
     except (OSError, ValueError) as error:
         print("jury-question: " + str(error), file=sys.stderr)
         return 2

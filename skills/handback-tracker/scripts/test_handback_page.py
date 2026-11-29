@@ -1,7 +1,9 @@
 import copy
 from html import escape
 from html.parser import HTMLParser
+import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -43,6 +45,112 @@ class OptionLines(HTMLParser):
 
 
 class FinishedCardsTest(unittest.TestCase):
+    def test_open_actions_appear_first_in_number_order(self):
+        decision = {
+            "id": "choice", "num": 4, "kind": "decision", "status": "open",
+            "title": "Choose a path", "recommendation": "Use A",
+            "options": [{"id": "A", "label": "First path"}],
+        }
+        jury = copy.deepcopy(decision)
+        jury.update(id="jury", num=3, title="Review the ruling", priority=1)
+        jury["jury"] = {"lines": [{
+            "juror": "amber", "model": "reviewer", "pick": "PICK jury: A",
+            "reason": "REASON jury: Shortest path",
+        }]}
+        command = {
+            "id": "run", "num": 2, "kind": "command", "status": "open",
+            "title": "Run a command", "where": "Local shell", "why": "Produce output",
+            "success": "Output exists", "command": "echo output", "priority": 2,
+        }
+        finished = copy.deepcopy(decision)
+        finished.update(id="settled", num=1, status="done", answer="Confirmed A")
+        state = {
+            "title": "Release tracker", "goal": "Finish release", "now": "Review steps",
+            "updated": "2026-11-19", "steps": [decision, finished, jury, command],
+            "groups": [],
+            "after": [{"num": 5, "owner": "You", "title": "Run the next command"}],
+            "sessions": [], "done": [], "side_notes": [],
+        }
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+                    source = Path(directory) / "state.json"
+                    output = Path(directory) / ("page.md" if markdown else "page.html")
+                    source.write_text(json.dumps(state), encoding="utf-8")
+                    args = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+                    if markdown:
+                        args.append("--md")
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    content = output.read_text(encoding="utf-8")
+                    if markdown:
+                        self.assertEqual(next(line for line in content.splitlines() if line.startswith("## ")),
+                                         "## Needs you")
+                        first = content.split("## Needs you\n", 1)[1].split("## After that", 1)[0]
+                        self.assertEqual([line.split(". ", 1)[0].lstrip("# ") for line in first.splitlines()
+                                          if line.startswith("### ")], ["2", "3", "4"])
+                        self.assertIn("Reply in chat with the step number", first)
+                        self.assertIn("- Step 5: You: Run the next command", content)
+                    else:
+                        self.assertIn('<section><h2>Needs you</h2>', content)
+                        first = content.split('<section><h2>Needs you</h2>', 1)[1].split('</section>', 1)[0]
+                        cards = [part.split('"', 1)[0] for part in first.split('data-step="')[1:]]
+                        self.assertEqual(cards, ["run", "jury", "choice"])
+                        self.assertEqual([part.split('"', 1)[0] for part in first.split('data-num="')[1:]],
+                                         ["2", "3", "4"])
+                        self.assertEqual(first.count('data-option="A"'), 2)
+                        self.assertEqual(first.count('class="tick"'), 1)
+                        self.assertEqual(content.count('<li value="5" data-num="5">'), 1)
+                    self.assertNotIn("Review choices", first)
+                    self.assertEqual(content.count('1. Choose a path'), 1)
+                    self.assertEqual(json.loads(source.read_text(encoding="utf-8")), state)
+
+    def test_open_groups_follow_state_order_before_ungrouped_steps(self):
+        steps = [{
+            "id": str(num), "num": num, "kind": "decision", "status": "open",
+            "title": "Choose path %d" % num, "recommendation": "Use A",
+            "options": [{"id": "A", "label": "First path"}],
+        } for num in range(1, 8)]
+        steps[1]["priority"] = 1
+        steps[6]["priority"] = 1
+        steps[4].update(status="done", answer="Confirmed A")
+        state = {
+            "title": "Release tracker", "goal": "Finish release", "now": "Review steps",
+            "updated": "2026-11-19", "steps": list(reversed(steps)),
+            "groups": [
+                {"title": "Questions for you", "steps": ["6", "7"]},
+                {"title": "Finished choices", "steps": ["5"]},
+                {"title": "Review choices", "steps": ["3", "4"]},
+            ],
+            "after": [], "sessions": [], "done": [], "side_notes": [],
+        }
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+                    source = Path(directory) / "state.json"
+                    output = Path(directory) / ("page.md" if markdown else "page.html")
+                    source.write_text(json.dumps(state), encoding="utf-8")
+                    args = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+                    if markdown:
+                        args.append("--md")
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    content = output.read_text(encoding="utf-8")
+                    if markdown:
+                        first = content.split("## Needs you\n", 1)[1].split("## After that", 1)[0]
+                        numbers = [line.split(". ", 1)[0].lstrip("# ") for line in first.splitlines()
+                                   if line.startswith("#### ")]
+                        headings = [line[4:] for line in first.splitlines() if line.startswith("### ")]
+                    else:
+                        first = content.split('<section><h2>Needs you</h2>', 1)[1].split('</section>', 1)[0]
+                        numbers = [part.split('"', 1)[0] for part in first.split('data-step="')[1:]]
+                        headings = [part.split('>', 1)[1].split('</h3>', 1)[0]
+                                    for part in first.split('<h3 ')[1:]]
+                    self.assertEqual(numbers, ["7", "6", "3", "4", "1", "2"])
+                    self.assertEqual(headings, ["Questions for you", "Review choices", "Other steps"])
+                    self.assertNotIn("Finished choices", first)
+                    self.assertEqual(json.loads(source.read_text(encoding="utf-8")), state)
+
     def test_jury_recommendation_accepts_its_display_label(self):
         step = {
             "id": "choice", "num": 1, "kind": "decision", "status": "done",
@@ -308,6 +416,75 @@ class FinishedCardsTest(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return output.read_text(encoding="utf-8")
+
+
+class PreviewsTest(unittest.TestCase):
+    BODY = "Fixes **one** bug.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n"
+
+    def test_done_command_ignores_missing_preview(self):
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                page, _ = self.render(markdown=markdown, finished=True)
+                self.assertIn("Pull request opened", page)
+                self.assertIn("gh pr create --body-file", page)
+                self.assertNotIn("<summary>PR body</summary>", page)
+                self.assertNotIn("Fixes **one** bug.", page)
+
+    def test_preview_renders_markdown_above_its_command(self):
+        page, _ = self.render(markdown=False)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script>alert", page)
+        self.assertLess(page.index("<summary>PR body</summary>"), page.index('class="command"'))
+        markdown, _ = self.render(markdown=True)
+        self.assertLess(markdown.index("> Fixes **one** bug."), markdown.index("```bash"))
+
+    @unittest.skipUnless(importlib.util.find_spec("markdown_it"), "markdown_it is not installed")
+    def test_preview_formats_markdown_when_available(self):
+        page, _ = self.render(markdown=False)
+        self.assertIn("<strong>one</strong>", page)
+        self.assertIn("<table>", page)
+
+    def test_preview_with_relative_path_is_rejected(self):
+        _, result = self.render(markdown=False, path="pr-body.md")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("command preview needs an absolute path: post", result.stderr)
+
+    def test_preview_falls_back_to_plain_text_without_markdown_it(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as blocker:
+            (Path(blocker) / "markdown_it.py").write_text('raise ImportError("blocked")\n', encoding="utf-8")
+            page, _ = self.render(markdown=False, env={**os.environ, "PYTHONPATH": blocker})
+        self.assertIn("<pre>\nFixes **one** bug.", page)
+        self.assertNotIn("<strong>one</strong>", page)
+
+    def render(self, markdown, path=None, env=None, finished=False):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            body = Path(directory) / "pr-body.md"
+            body.write_text(self.BODY, encoding="utf-8")
+            step = {
+                "id": "post", "num": 1, "kind": "command", "status": "open",
+                "title": "Open the pull request", "where": "Local shell", "why": "Publish the fix",
+                "success": "The pull request exists", "command": "gh pr create --body-file " + str(body),
+                "previews": [{"title": "PR body", "path": path or str(body)}],
+            }
+            if finished:
+                step.update(status="done", result="Pull request opened")
+                body.unlink()
+            state = {
+                "title": "Release tracker", "goal": "Finish release", "now": "Review steps",
+                "updated": "2026-11-29", "steps": [step], "after": [], "sessions": [],
+                "done": [], "side_notes": [],
+            }
+            source = Path(directory) / "state.json"
+            output = Path(directory) / ("page.md" if markdown else "page.html")
+            source.write_text(json.dumps(state), encoding="utf-8")
+            command = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+            if markdown:
+                command.append("--md")
+            result = subprocess.run(command, capture_output=True, text=True, env=env)
+            if path is None:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return output.read_text(encoding="utf-8"), result
+            return None, result
 
 
 class ReadResponsesTest(unittest.TestCase):
