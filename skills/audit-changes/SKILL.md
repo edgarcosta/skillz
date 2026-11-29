@@ -80,7 +80,7 @@ Return only in chat. Lead with a brief summary that identifies the audited snaps
 - reconstructed evidence;
 - provenance tags.
 
-Use links containing the full commit SHA when the changed code exists on a GitHub remote. Use local `path:line` references for unpushed or uncommitted changes. If no candidate is confirmed, state that no confirmed issues were found. State an empty compliance result as no violations of the checked rules found, a result about those rules rather than about the change.
+Use links containing the full commit SHA when the changed code exists on a GitHub remote. Use local `path:line` references for unpushed or uncommitted changes. If no candidate is confirmed, state that no confirmed issues were found. State an empty compliance result as no violations of the checked rules found, a result about those rules rather than about the change. A gap the ledger records for compliance-1 or compliance-2 makes the audit not clean, whatever the other lanes found: open the summary by saying that the audit is not clean because that compliance check did not run, and name the rule files it would have checked.
 
 List material coverage gaps separately, from the ledger: unavailable context, failed review lenses and `needs-context` candidates. When fast-fail stopped the run, also list correctness as "ran at mid tier, not cleared at top tier" and, when step 4 triggers it, math-finder as "skipped by fast-fail"; neither is a lens that cleared the code. List as unchecked each behavioural rule routed to math-finder and each one the mid-tier correctness pass did not settle.
 
