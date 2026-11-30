@@ -21,7 +21,7 @@ Start with the conclusion: what changed, what is broken, or what you want. Write
 
 ## 2. One purpose per text
 
-Organise the text around what was asked. If the request had three questions, answer all three here. A separate problem you notice while writing, one that needs its own owner or resolution, becomes its own message or issue. Link to it from this one. Draft it; do not file it unless asked. Something you noticed but are not addressing here still gets one line saying so, so the reader knows you saw it. Something that blocks the main point stays in, because it is part of the answer.
+Organise the text around what was asked. In a pull request or issue thread, read the whole thread first, then write the least that moves its subject forward. If the request had three questions, answer all three here. A separate problem you notice while writing, one that needs its own owner or resolution, becomes its own message or issue. Link to it from this one. Draft it; do not file it unless asked. Something you noticed but are not addressing here still gets one line saying so, so the reader knows you saw it. Something that blocks the main point stays in, because it is part of the answer.
 
 ## 3. Specific over general
 
