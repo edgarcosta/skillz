@@ -10,7 +10,8 @@ an action behind their credentials, or a decision. This skill covers both tracke
 page and a Markdown file.
 
 Keep one page per conversation: handbacks, jury cards and plan summaries share its source state.
-Under "Needs you", show open steps grouped in state order with their headings, then ungrouped steps by number.
+Under "Needs you", show waiting decisions first, then the other open steps; within each, show groups in state order
+with their headings, then ungrouped steps by number.
 Keep completed steps below.
 For document feedback, put each contested point on that page as a decision card, through `jury` when delegated.
 The session revises the working document; never ask the user to edit or comment on the document.
@@ -60,6 +61,11 @@ The JSON fields are:
   quoted notes and replies in a closed read-only disclosure. Later feedback goes through chat.
   Jury decisions keep nonempty `options` at every status; `recommendation` is optional when settled.
   Queue later decisions in `after` with owner `You`.
+- Optional decision `waiting`, a boolean: `true` marks a decision that holds work until the user rules.
+  Set it on a card whose `decision-review verdict` action is `wait`; `decision-review collect` sets it itself.
+  The verdict alone decides the marker; a review label is not a wait verdict.
+  Render shows each open waiting card as "Waiting for your ruling", an open jury card with an applied ruling as
+  "Optional review", and prefixes `now` with the open waiting count.
 - Optional decision `jury`: nonempty `lines` of juror objects and optional `agreement`,
   one authored line with its count. Each juror has nonempty `juror` and `model` display strings;
   juror names are unique within a decision. Optional `pick` and `reason` keep complete PICK and
@@ -233,6 +239,7 @@ The page's guidance asks the user to say `check` in its owning conversation; the
    Record a correction proposal and its destination before returning it to the task conversation.
    The resumed task reads the current decision record and notes before continuing.
    An open provisional card is optional review: work may finish while it awaits a response.
+   A waiting card holds its decision: work that depends on it waits, and independent work continues.
    Republish the same artifact at every state change: a step finished, a new
    step ready, a decision answered, or a session idle. Update `now` and `updated` each time;
    repeat the response check and render steps. At completion, `now` reads

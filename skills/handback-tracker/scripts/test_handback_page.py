@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -485,6 +486,124 @@ class PreviewsTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return output.read_text(encoding="utf-8"), result
             return None, result
+
+class WaitingDecisionsTest(unittest.TestCase):
+    def card(self, sid, num, ruling, **extra):
+        step = {
+            "id": sid, "num": num, "kind": "decision", "status": "open",
+            "title": "Choose path " + sid, "recommendation": "Use A",
+            "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
+            "jury": {"label": "F", "lines": [
+                {"juror": "amber", "model": "reviewer", "pick": "PICK F: A", "reason": "REASON F: Smaller change"},
+                {"juror": "blue", "model": "checker", "pick": "PICK F: B", "reason": "REASON F: Clearer names"}]},
+            "ruling": ruling,
+        }
+        step.update(extra)
+        return step
+
+    def state(self):
+        held = "Not applied (2026-11-29T12:00:00Z): The panel split two to two."
+        applied = "Provisional A (2026-11-29T12:00:00Z): Three of four picked A."
+        return {
+            "title": "Release tracker", "goal": "Finish release", "now": "Review the optional rulings.",
+            "updated": "2026-11-29", "after": [], "sessions": [], "done": [], "side_notes": [],
+            "steps": [
+                self.card("held", 4, held, waiting=True, priority=2),
+                self.card("review", 2, applied, priority=1),
+                self.card("settled", 3, applied, status="done", answer="Confirmed A"),
+            ],
+        }
+
+    def render(self, state, markdown):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            source = Path(directory) / "state.json"
+            output = Path(directory) / ("page.md" if markdown else "page.html")
+            source.write_text(json.dumps(state), encoding="utf-8")
+            command = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+            if markdown:
+                command.append("--md")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(json.loads(source.read_text(encoding="utf-8")), state)
+            return result, output.read_text(encoding="utf-8") if result.returncode == 0 else ""
+
+    def open_cards(self, state, markdown):
+        result, content = self.render(state, markdown)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if markdown:
+            first = content.split("## Needs you\n", 1)[1].split("## After that", 1)[0]
+            parts = re.split(r"(?m)^(#{3,4} .*)$", first)[1:]
+            order, cards = [], {}
+            for heading, body in zip(parts[::2], parts[1::2]):
+                match = re.fullmatch(r"#{3,4} (\d+)\. .*", heading)
+                order.append(match[1] if match else heading.lstrip("# "))
+                if match:
+                    cards[match[1]] = body
+        else:
+            first = content.split('<section><h2>Needs you</h2>', 1)[1].split('</section>', 1)[0]
+            order = re.findall(r'<h3 data-num="\d+">([^<]*)</h3>|<details open class="step" data-step="[^"]+" data-num="(\d+)"', first)
+            order = [heading or num for heading, num in order]
+            cards = {num: body for num, body in re.findall(r'data-num="(\d+)"><summary>(.*?)</details>', first, re.S)}
+        now = re.search(r"Now: (.*)" if markdown else r"<strong>Now:</strong> ([^<]*)", content)[1]
+        return order, cards, now, first
+
+    def test_waiting_cards_lead_with_their_own_label_and_count(self):
+        state = self.state()
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                order, cards, now, first = self.open_cards(state, markdown)
+                self.assertEqual(order, ["4", "2"])
+                self.assertEqual(now, "1 decision waiting for your ruling; Review the optional rulings.")
+                self.assertIn("Waiting for your ruling", cards["4"])
+                self.assertNotIn("Optional review", cards["4"])
+                self.assertNotIn("ruled option to confirm", cards["4"])
+                self.assertIn("Optional review", cards["2"])
+                self.assertNotIn("Waiting for your ruling", cards["2"])
+                self.assertNotIn('aria-pressed="true"', first)
+                self.assertNotIn("Picked:", first)
+
+        two = self.state()
+        two["steps"].append(self.card("second", 7, two["steps"][0]["ruling"], waiting=True))
+        two["groups"] = [{"title": "Interface run", "steps": ["review", "held"]}]
+        two["steps"].append({"id": "run", "num": 1, "kind": "command", "status": "open", "title": "Run a command",
+                             "where": "Local shell", "why": "Produce output", "success": "Output exists",
+                             "command": "echo output"})
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown, waiting=2):
+                order, cards, now, _ = self.open_cards(two, markdown)
+                self.assertEqual(order, ["Interface run", "4", "Other steps", "7", "Interface run", "2", "Other steps", "1"])
+                self.assertEqual(now, "2 decisions waiting for your ruling; Review the optional rulings.")
+
+        settled = copy.deepcopy(two)
+        settled["now"] = "2 decisions waiting for your ruling; Review the optional rulings."
+        for step in settled["steps"]:
+            if step.get("waiting"):
+                step.update(status="done", answer="Chosen B")
+        absent = copy.deepcopy(state)
+        absent["steps"][0].pop("waiting")
+        absent["now"] = "1 decision waiting for your ruling; Continue independent work."
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown, waiting=0):
+                order, _, now, _ = self.open_cards(settled, markdown)
+                self.assertEqual(order, ["Interface run", "2", "Other steps", "1"])
+                self.assertEqual(now, "Review the optional rulings.")
+                content = self.render(settled, markdown)[1]
+                self.assertNotIn("Waiting for your ruling", content)
+                done = content.split("## Done so far" if markdown else '<div id="done-steps">', 1)[1]
+                for value in ("Chosen B", "Not applied", "PICK F: B", "REASON F: Clearer names"):
+                    self.assertIn(value, done)
+                order, cards, now, _ = self.open_cards(absent, markdown)
+                self.assertEqual(order, ["2", "4"])
+                self.assertEqual(now, absent["now"])
+                self.assertNotIn("Waiting for your ruling", cards["4"])
+                self.assertNotIn("Optional review", cards["4"])
+
+        for value, kind in (("yes", "decision"), (True, "command")):
+            bad = copy.deepcopy(two)
+            target = next(step for step in bad["steps"] if step["kind"] == kind)
+            target["waiting"] = value
+            result, _ = self.render(bad, False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("waiting must be a boolean on a decision: " + target["id"], result.stderr)
 
 
 class ReadResponsesTest(unittest.TestCase):

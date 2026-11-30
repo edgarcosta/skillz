@@ -149,6 +149,8 @@ def validate(state, render=False):
             field = "result" if step["kind"] == "command" else "answer"
             if not isinstance(step.get(field), str) or not step[field].strip():
                 raise Usage("done %s %s missing %s" % (step["kind"], sid, field))
+        if "waiting" in step and (type(step["waiting"]) is not bool or step["kind"] != "decision"):
+            raise Usage("waiting must be a boolean on a decision: " + sid)
         if step["kind"] == "command":
             if "previews" in step:
                 if not isinstance(step["previews"], list) or not step["previews"]:
@@ -474,6 +476,20 @@ def majority_caption(rows):
 
 RULING_GUIDANCE = ("Pick the ruled option to confirm, another option to replace it, or send a note; "
                    "then say check in the conversation that owns this page.")
+WAITING_GUIDANCE = ("Pick an option or send a note; work that depends on this decision waits for your ruling. "
+                    "Then say check in the conversation that owns this page.")
+
+
+def waiting(step):
+    return step["status"] == "open" and step.get("waiting") is True
+
+
+def decision_state(step):
+    if waiting(step):
+        return "Waiting for your ruling"
+    if step["status"] == "open" and "jury" in step and step.get("ruling") and not step["ruling"].startswith("Not applied"):
+        return "Optional review"
+    return ""
 
 
 def options_html(step, text, rows=()):
@@ -517,20 +533,24 @@ def jury_html(step, text):
 
 
 def open_entries(state):
-    steps = ordered_steps(state, "open")
-    grouped = set()
-    for group in state.get("groups", []):
-        members = [step for step in steps if step["id"] in group["steps"]]
-        if members:
-            yield group["title"], min(step["num"] for step in members), None
-            for step in members:
-                yield None, step["num"], step
-                grouped.add(step["id"])
-    ungrouped = sorted((step for step in steps if step["id"] not in grouped), key=lambda step: step["num"])
-    if grouped and ungrouped:
-        yield "Other steps", ungrouped[0]["num"], None
-    for step in ungrouped:
-        yield None, step["num"], step
+    # Waiting decisions come first; a group with members in both classes is shown once in each.
+    headed = False
+    for held in (True, False):
+        steps = [step for step in ordered_steps(state, "open") if waiting(step) == held]
+        grouped = set()
+        for group in state.get("groups", []):
+            members = [step for step in steps if step["id"] in group["steps"]]
+            if members:
+                headed = True
+                yield group["title"], min(step["num"] for step in members), None
+                for step in members:
+                    yield None, step["num"], step
+                    grouped.add(step["id"])
+        ungrouped = sorted((step for step in steps if step["id"] not in grouped), key=lambda step: step["num"])
+        if headed and ungrouped:
+            yield "Other steps", ungrouped[0]["num"], None
+        for step in ungrouped:
+            yield None, step["num"], step
 
 
 def fence_for(text, minimum=3):
@@ -614,7 +634,9 @@ def step_html(step, text):
         if not finished:
             body += '<label class="tick" hidden><input type="checkbox" disabled data-cmd="%s"> I ran this</label>' % command_hash(step["command"])
     else:
-        body = prose_html(step["context"], text) if step.get("context") else ""
+        body = '<p class="decision-state"><strong>%s</strong></p>' % esc(decision_state(step)) if decision_state(step) else ""
+        if step.get("context"):
+            body += prose_html(step["context"], text)
         if "question" in step:
             body += '<details class="appendix"><summary>Question sent to the jury</summary><pre>\n%s</pre></details>' % esc(step["question"])
         if "jury" in step:
@@ -627,7 +649,9 @@ def step_html(step, text):
             body += '<p><strong>Built:</strong></p><ul>' + ''.join('<li>%s</li>' % text(value)
                     for value in step["built"]) + '</ul>'
         if not finished:
-            if "jury" in step and step.get("ruling"):
+            if waiting(step):
+                body += '<p>%s</p>' % esc(WAITING_GUIDANCE)
+            elif "jury" in step and step.get("ruling"):
                 body += '<p>%s</p>' % esc(RULING_GUIDANCE)
             body += '<p class="pick" aria-live="polite">No option picked.</p><div class="notes"></div>'
         body += replies_html(step, text)
@@ -677,7 +701,7 @@ def md_text(value):
 
 
 def decision_md(step, text):
-    lines = []
+    lines = ["**%s**" % decision_state(step), ""] if decision_state(step) else []
     if step.get("context"):
         lines += [prose_md(step["context"], text), ""]
     if "question" in step:
@@ -695,7 +719,10 @@ def decision_md(step, text):
             lines += [""]
         lines += ["Built:", ""] + ["- " + text(value) for value in step["built"]]
     if step["status"] == "open":
-        if "jury" in step and step.get("ruling"):
+        if waiting(step):
+            guidance = ("Reply in chat with the step number and your choice, note or question; "
+                        "work that depends on this decision waits for your ruling.")
+        elif "jury" in step and step.get("ruling"):
             guidance = ("Reply in chat with the step number and the ruled option to confirm it, "
                         "another option to replace it, or a note.")
         else:
@@ -995,10 +1022,17 @@ def main():
         else:
             snapshot = Path(args.state).with_suffix(".numbers.json")
             numbers = step_numbers(state, load(snapshot) if snapshot.exists() else {})
-            completion = re.fullmatch(r"Work done; (\d+) rulings? open for optional review", state["now"])
+            now = state["now"]
+            # A state with no marker may carry a hand-written count, which the renderer keeps.
+            if any("waiting" in step for step in state["steps"]):
+                now = re.sub(r"^\d+ decisions? waiting for your ruling; ", "", now)
+            completion = re.fullmatch(r"Work done; (\d+) rulings? open for optional review", now)
             if completion:
                 count = int(completion[1])
-                state["now"] = "Work done; %d %s open for optional review" % (count, "ruling" if count == 1 else "rulings")
+                now = "Work done; %d %s open for optional review" % (count, "ruling" if count == 1 else "rulings")
+            held = sum(waiting(step) for step in state["steps"])
+            state["now"] = ("%d %s waiting for your ruling; %s" % (held, "decision" if held == 1 else "decisions", now)
+                            if held else now)
             content = render_md(state) if args.md else render_html(state)
             Path(args.output).write_text(content, encoding="utf-8")
             snapshot.write_text(json.dumps(numbers, indent=2) + "\n", encoding="utf-8")
