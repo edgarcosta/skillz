@@ -59,18 +59,26 @@ and read its children. These records suffice without conversation history.
 Before dispatch, check every work child has a done-condition and exactly one tier
 label, `tier:cheap`, `tier:mid` or `tier:top`, whose reason opens its description.
 When the reason contradicts section 1's tier rule, correct the label and note why.
+For every dependency edge, record on the child what it consumes: prerequisite files,
+an interface, build pieces, or a ruling. Remove edges justified only by plan order.
 Use `bd ready --parent <goal>` as the dispatch queue; never dispatch decision beads.
 Read [local.md](local.md), or section 7 when it does not exist; dispatch what the
 binding returns for the child's tier. Stop and report failed dispatches or exhausted
 picks; never route around them.
 
-Every child runs on the goal branch, one at a time, in dependency order.
+Give each ready child its own named branch and isolated worktree nested under the goal
+worktree. Stack it on its prerequisites' audited heads, or the goal branch when it has none;
+include every prerequisite when there are several. Record the branch, worktree, starting
+revision, and prerequisite heads in the bead and brief. Dispatch starting-revision merges
+and integration of audited heads into the goal branch before section 5 to one-shot
+`tier:mid` workers; send ambiguous conflicts to section 4. Dispatch all ready work children
+concurrently within worker capacity, and refresh readiness after each completion.
 
 Use the binding's one-line dispatch helper when available:
 `scripts/dispatch.sh [--yolo] <bead> <effort> [extra]`. Here effort names a picker lane;
 the returned pick supplies the model, effort, and arguments. The binding maps tiers to lanes.
 Pass `--yolo` only when the session itself runs without permission prompts.
-Set `ORCH_WORKTREE` to the absolute goal worktree path and `ORCH_RUN_DIR` to an absolute
+Set `ORCH_WORKTREE` to the absolute child worktree path and `ORCH_RUN_DIR` to an absolute
 excluded scratch directory in the main checkout. Set both on dispatch and result calls.
 The helper writes `<bead>[-rN].log`, `.exit`, `.prompt`, `.pick.json`, `.command.json`, `.pid`, and `.summary` there.
 It starts one background worker and returns at once; prior attempts stay intact.
@@ -82,7 +90,7 @@ End the orchestrator turn after dispatch; read the result when the worker return
 
 The helper supplies the standard prompt. Without the binding, put the same contract in the native brief:
 read the child and goal, do only this child, append evidence for every done-condition clause,
-commit on the goal branch, and leave the bead open. State the scope positively:
+commit on the named child branch, and leave the bead open. State the scope positively:
 "Write the files this bead names and its notes; change nothing else."
 When the bead, goal, code, and repo conventions leave more than one defensible answer,
 record options and end with `DECISION: <the question in one sentence>`.
@@ -101,23 +109,18 @@ A worker return ending on a `DECISION` line goes to section 4 alone, not a faile
 done-condition check or a review round. Otherwise, the orchestrator dispatches an independent
 check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
 A reviewer who independently verifies acceptance supplies this check.
-Give each intermediate child one reviewer: `math-review` for a mathematical change,
-otherwise `review` from a different model family than the worker's, subject to
-[local.md](local.md). Use the same brief shape, authorizing only the named review report and bead notes, ending on one `VERDICT: clean`
-or `VERDICT: fix` line. Define clean as nothing at medium severity or above.
-For `VERDICT: fix`, triage every finding: evident fix to the next fix worker; not worth
-fixing to the child's notes as an open item; more than one defensible fix to section 4.
-At most four review rounds per child. A failed done-condition check counts as a fix round
-like `VERDICT: fix`, not a retry. Each intervening fix gets a fresh one-shot worker at the
-child's tier. Close when the done-condition holds and the latest review leaves nothing
-to fix: `VERDICT: clean`, all findings triaged as open items, or the four-round cap met.
-Record remaining items in the child's notes; do not loop on them.
+A failed check gets one fresh fix worker at the child's tier, then an independent recheck.
+As soon as each child returns, run `review-loop` on its own diff from the recorded starting
+revision to its returned head. Its first round is `audit-changes`; it ends there when no fixes
+are needed. Use the binding's reviewer selection for acceptance; `audit-changes` owns its lanes.
+Follow the loop's bounds, with fresh one-shot fix workers at the child's tier and acceptance
+rechecked after fixes. Route decisions through section 4. Record the audited head, outcome,
+and remaining items in the child's notes before closure releases dependents. Close only when acceptance holds and review permits
+proceeding; if acceptance still fails or review leaves a blocker, keep the child open and report.
 As soon as closure is justified, run `bd close <child>` and
 `bd update <child> --remove-label orch:active`. Then refresh at once what it built in every structured decision record
 it depended on, with complete branch/PR/issue links. Use current ruling data and the binding's
 stored-source record form; local.md covers decisions without a structured record.
-If the done-condition check still fails after round four, stop and report to the user
-with the child's notes; leave the child open.
 
 ## 4. Record decisions and proceed
 
@@ -136,11 +139,10 @@ a ruling in chat on a recorded jury card is a human ruling, recorded as in secti
 ## 5. Review the whole branch and hand back
 
 When every child is closed, run one final multi-model review on the whole branch
-before the PR: run `review-loop`. Its first round is the `audit-changes` pass;
-it ends there when nothing needs fixing.
+before the PR: run `review-loop` on the integrated goal branch.
 The orchestrator still never implements: dispatch each fix the loop calls for as a
 one-shot worker picked for `tier:mid`; triage stays with the loop's judge. The loop owns
-its bounded follow-up reviews; do not repeat the final review per child.
+its bounded follow-up reviews.
 Record any jury at the loop's cap through section 4, with dependencies for affected work.
 Refresh its built text through the stored-source form once the loop's fix lands.
 List every open item in the children's notes at handback, whatever recorded it.

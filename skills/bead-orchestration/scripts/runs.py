@@ -29,6 +29,9 @@ def dispatch(bead, lane, extra, yolo):
     if len(parents) != 1:
         raise ValueError('work child needs one goal parent')
     goal = parents[0]
+    branch = subprocess.check_output(['git', 'symbolic-ref', '--short', 'HEAD'],
+                                     cwd=worktree, text=True).strip()
+    start = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=worktree, text=True).strip()
     directory.mkdir(parents=True, exist_ok=True)
     attempt = 1
     while True:
@@ -54,10 +57,12 @@ def dispatch(bead, lane, extra, yolo):
         if pick['tier'] != tiers[0].removeprefix('tier:'):
             raise ValueError('picked lane tier differs from the child tier')
         prompt = (
-            f'Read child {bead} and goal {goal} with bd show. Work in {worktree} on the goal branch.\n'
+            f'Read child {bead} and goal {goal} with bd show. Work in {worktree} on branch {branch}.\n'
+            f'Starting commit: {start}\n'
             'Write the files this bead names and its notes; change nothing else.\n'
             'Do only this child. Append evidence for every done-condition clause to its notes.\n'
-            'Use writing-for-humans for prose. Commit the named changes and leave the bead open.\n'
+            'Use writing-for-humans for prose. '
+            f'Commit the named changes on {branch} and leave the bead open.\n'
             'Leave pushes, PR creation, and deployment to the owning session.\n'
             'You have no later turn: if blocked, record what is pending in its notes and stop.\n'
             'When the bead, goal, code, and repo conventions leave more than one defensible answer, '
