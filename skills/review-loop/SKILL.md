@@ -15,13 +15,16 @@ Paths below are relative to the skills root, the directory that contains this sk
 
 - **Round**: one pass over the pinned change: finders, then validators, then triage, then one fix pass.
 - **Finder** and **validator**: audit-changes' lanes. A validator is a fresh agent of a different model from the finder and answers confirm, reject, or needs-context for one candidate.
-- **Triage**: a proportionality judgement on each confirmed finding, made by one top-tier judge dispatched for it, separate from the finders and from whoever applies the fixes. It returns one verdict per finding: **FIX** in the smallest shape, **SIMPLIFY** to a named smaller version of a fix an earlier round already made, or **DECLINE** with a one-line reason the maintainer can paste into a review thread.
+- **Scope**: what the pull request body says the change is for and, where a reader might expect more, what it leaves alone.
+- **Triage**: a scope and proportionality judgement on each confirmed finding, made by one top-tier judge dispatched for it with the pull request body, separate from the finders and from whoever applies the fixes. It returns one verdict per finding: **FIX** in the smallest shape, **SIMPLIFY** to a named smaller version of a fix an earlier round already made, or **DECLINE** with a one-line reason the maintainer can paste into a review thread.
 - **Accepted limit**: a declined finding.
 - **Mutation gap**: a test-strength gap found by breaking a check on purpose, where the suite still passes although the property it names broke.
 
 ## 1. Open the run
 
 Resolve the target and its base exactly as audit-changes step 1 does; that skill owns target resolution and the snapshot. Then run `review-run new loop`, which prints the run id and creates `docs/superpowers/review-runs/<id>`. That id is the loop's wave id for every pick, and its `ledger.tsv` is the loop's record. Each round's audit mints its own run directory; this one is the loop's and outlives them.
+
+Round 1 starts once the pull request body exists, because the scope comes from it. Use the live body of an open pull request; for a change not yet opened, write the body now to a scratch file in the worktree, under the repository's pull request rules. Every round's audit takes it as `--source pr-body=<file>` (audit-changes step 2), and the triage judge reads it beside the findings.
 
 ## 2. Each round
 
@@ -31,9 +34,11 @@ Resolve the target and its base exactly as audit-changes step 1 does; that skill
 4. Give the fixer only the FIX and SIMPLIFY items, in the shape triage named. Record each DECLINE with `review-run log <run-dir> limit <finding> / <one-line reason>`.
 5. Decide whether the loop stops.
 
-## 3. The proportionality bar
+## 3. Scope, then proportionality
 
-A fix earns its place when a realistic trigger in the documented workflow produces a wrong result that matters: a broken or unsafe artifact shipped, a record that lies, a check that passes what it exists to catch. The fix must also be small relative to that harm. Weigh against it:
+Triage first asks whether a finding is in scope. It is when this change causes it and either fixing it serves what the scope says the change is for or the change broke something the body leaves alone; a finding about behaviour also needs a trigger a user can still reach at the current head. When a behaviour finding's evidence is a rebuilt file or a reading of the code rather than the trigger itself running, the loop's session runs the trigger once at the current head and gives the judge what it showed; when this machine cannot run it, the judge weighs the evidence there is. A finding outside the scope is DECLINE, reason "out of scope", however real: a fix that keeps alive what the change retires, or adds new work to what the body leaves alone, works against the change. A fix that restores what the change broke there is in scope.
+
+An in-scope behaviour finding earns a fix when a realistic trigger in the documented workflow produces a wrong result that matters: a broken or unsafe artifact shipped, a record that lies, a check that passes what it exists to catch. The fix must also be small relative to that harm. An in-scope finding that the change lacks something the repository's rules require of it, such as a regression test, earns the smallest fix that supplies it. Weigh against it:
 
 - triggers that need a hostile or unusual actor on the maintainer's own machine, or inputs the pipeline never produces; these are declined;
 - lines of code and test fixture added, new branches, engine- or platform-specific paths;
@@ -61,7 +66,7 @@ Read that command's exit status, not the word it prints: `should-stop` is named 
 
 ## 6. The jury at the cap
 
-Convene the jury once, through the `jury` skill, including its tie-break dispatch when requested by the verdict. Its question file asks exactly:
+Convene the jury once, through the `jury` skill, including its tie-break dispatch when requested by the verdict, with the pull request body for the scope. Its question file asks exactly:
 
 1. For each open confirmed finding: FIX at the smallest adequate scope, or DECLINE as an accepted limit?
 2. Does any earlier DECLINE or SIMPLIFY now look unsafe, given the accumulated changes?
@@ -73,7 +78,7 @@ Convene it at the cap and nowhere else.
 
 ## 7. End of the lane
 
-Hand the maintainer one list: every remaining low finding, and every DECLINE with its one-line reason. That list is where a misjudged severity gets caught, so it is complete: no entry is summarized away and no count stands in for the entries. Report alongside it how many rounds ran, whether the loop stopped normally, at the cap, or without a clean audit, what the fix passes changed, the run directory and its `ledger.tsv`, and every coverage gap the rounds' audits recorded.
+Hand the maintainer one list: every remaining low finding, and every DECLINE with its one-line reason. That list is where a misjudged severity gets caught, so it is complete: no entry is summarized away and no count stands in for the entries. Report alongside it how many rounds ran, whether the loop stopped normally, at the cap, or without a clean audit, what the fix passes changed measured against the scope, the run directory and its `ledger.tsv`, and every coverage gap the rounds' audits recorded. The report ends with the change: work outside the scope stays on the list as a declined finding, and the maintainer decides whether it becomes another change.
 
 ## Failure handling
 

@@ -138,8 +138,10 @@ a ruling in chat on a recorded jury card is a human ruling, recorded as in secti
 
 ## 5. Review the whole branch and hand back
 
-When every child is closed, run one final multi-model review on the whole branch
-before the PR: run `review-loop` on the integrated goal branch.
+When every child is closed, write the PR body for the whole branch, under the repo's
+PR rules, then run one final multi-model review on the branch before the PR: run
+`review-loop` on the integrated goal branch, which reads the change's scope from
+that body. Its first round is the `audit-changes` pass; it ends there when nothing needs fixing.
 The orchestrator still never implements: dispatch each fix the loop calls for as a
 one-shot worker picked for `tier:mid`; triage stays with the loop's judge. The loop owns
 its bounded follow-up reviews.
