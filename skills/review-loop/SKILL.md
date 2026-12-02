@@ -59,7 +59,7 @@ Read that command's exit status, not the word it prints: `should-stop` is named 
 
 ## 6. The jury at the cap
 
-Convene the four-juror panel once, through the `jury` skill. Its question file asks exactly:
+Convene the jury once, through the `jury` skill. Its question file asks exactly:
 
 1. For each open confirmed finding: FIX at the smallest adequate scope, or DECLINE as an accepted limit?
 2. Does any earlier DECLINE or SIMPLIFY now look unsafe, given the accumulated changes?
