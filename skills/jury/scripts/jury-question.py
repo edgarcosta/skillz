@@ -42,17 +42,21 @@ def family(value):
 
 def results(raw, labels):
     parsed = {}
-    for line in raw.rstrip().splitlines():
-        label, verdict = None, line.rstrip()
-        if labels:
-            match = re.fullmatch(r"([A-Za-z0-9_~:@+.-]+): (.+)", verdict)
-            if not match:
-                raise ValueError("reply needs one labelled verdict per source label")
-            label, verdict = match.groups()
+    prefixes = ["no lean", "leans to", *(label + ":" for label in labels)]
+    for line in raw.splitlines():
+        line = line.rstrip()
+        match = re.fullmatch(r"([A-Za-z0-9_~:@+.-]+):(.*)", line.lstrip())
+        label, verdict = (match[1], match[2].lstrip()) if match else (None, line)
+        fragment = verdict.lstrip()
+        if (label not in labels and not re.match(r"(?:no(?:\s+lean\b|$)|leans\b)", fragment) and
+                not (fragment and any(prefix.startswith(fragment) for prefix in prefixes))):
+            continue
         if label not in (labels or [None]) or label in parsed:
             raise ValueError("reply has an unexpected or duplicate label")
-        if verdict != "no lean" and not re.fullmatch(r"leans to \S(?:.*\S)? because \S(?:.*\S)?", verdict):
-            raise ValueError("reply must use 'no lean' or 'leans to ... because ...' without extra prose")
+        expected = f"{label}: {verdict}" if match else verdict.lstrip()
+        if line != expected or (verdict != "no lean" and not
+                re.fullmatch(r"leans to \S(?:.*\S)? because \S(?:.*\S)?", verdict)):
+            raise ValueError("reply needs a complete 'no lean' or 'leans to ... because ...' verdict line")
         parsed[label] = verdict
     if len(parsed) != len(labels or [None]):
         raise ValueError("reply is missing a verdict")

@@ -278,6 +278,12 @@ A chat message starts the readback even when it concerns something else; there i
    "Work done; 1 ruling open for optional review" for one, or
    "Work done; N rulings open for optional review" otherwise. Keep side notes.
 
+For a Stop publication check, use the deployed user-level hooks and write only the owning
+session's config. Follow `python3 -B <this directory>/scripts/publish-guard.py --help`
+for config lookup and worker registration.
+Exit 0 includes a JSON Stop block; exit 1 reports a check error without blocking Stop.
+Exit 2 means invalid arguments or a failure in another command.
+
 ## Without the Artifact tool
 
 Steps 1, 2 and 5 still apply. The user's chat messages are the responses in steps 2 and 5.
