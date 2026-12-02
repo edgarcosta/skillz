@@ -41,9 +41,11 @@ A fix earns its place when a realistic trigger in the documented workflow produc
 
 Preference order: decline with a reason; a one-line comment or README sentence stating the limit; the smallest code change; anything bigger only when the harm is real and likely.
 
+The bar does not apply to a confirmed breach of a repository instruction: it is FIX in its smallest shape unless the maintainer has granted an exception, whatever its severity.
+
 ## 4. Severity
 
-Severity is audit-changes' one scale: high for security, data loss or corruption, or a wrong result; medium for incorrect behaviour on a reachable input the change did not intend, with bounded impact; low for correct but misleading or fragile. Do not introduce a second scale.
+Severity is audit-changes' one scale: high for security, data loss or corruption, or a wrong result; medium for incorrect behaviour on a reachable input the change did not intend, with bounded impact; low for correct but misleading or fragile. An instruction finding takes the severity of the consequence its rule states, and medium when the rule states none. Do not introduce a second scale. Give the triage judge this whole section and section 3.
 
 A mutation gap is medium only when the pull request body or the test itself claims the property that broke. Otherwise it is low.
 
@@ -59,7 +61,7 @@ Read that command's exit status, not the word it prints: `should-stop` is named 
 
 ## 6. The jury at the cap
 
-Convene the jury once, through the `jury` skill. Its question file asks exactly:
+Convene the jury once, through the `jury` skill, including its tie-break dispatch when requested by the verdict. Its question file asks exactly:
 
 1. For each open confirmed finding: FIX at the smallest adequate scope, or DECLINE as an accepted limit?
 2. Does any earlier DECLINE or SIMPLIFY now look unsafe, given the accumulated changes?
