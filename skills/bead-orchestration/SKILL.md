@@ -8,6 +8,17 @@ description: >-
 # Bead orchestration
 
 Keep one conversation with the user. Beads hold the plan and context.
+When this conversation owns a tracker, start each user turn with [handback-tracker's Publish and read back](../handback-tracker/SKILL.md#publish-and-read-back), step 4.
+Then read `bd list --label orch:active --limit 0`. Dispatch live branch, PR, and issue checks
+to a mechanical-lane worker using handback-tracker's `scripts/handback-state`; the orchestrator
+reads its report. Before any handback, dispatch that skill's complete pre-handback pass.
+Act on changes first.
+Keep each chat message to at most five lines; put longer material on the tracker or a linked page.
+Launch every dispatch from the main checkout with absolute paths; never change into a worktree.
+Every brief names a summary file of at most six lines in the main checkout's excluded scratch directory.
+Read that summary and delegate detailed reads.
+Reading any worktree file, even a report's last lines, loads its CLAUDE.md into the orchestrator's context.
+Times in notes come from `date -u`.
 
 ## 1. Write or resume the tree
 
@@ -15,9 +26,19 @@ The orchestrator is the user's session: it keeps context for decisions, never im
 Workers are one-shot: one child bead, one dispatch, then end. Use no long-lived or
 coordinating agents, daemon, automatic retry, scaling, or reconciliation.
 
-Make the goal a parent bead. If exploration is needed, dispatch a short-lived worker
-to write the tree, at the tier that exploration demands; otherwise write it as
-orchestrator. Each small child needs a done-condition a third party can check (a command
+Make the goal a parent bead. For large projects, use this provisional split:
+the front agent talking to the user writes the bead with the user's words verbatim,
+the acceptance condition, and the absolute session transcript path. It dispatches a one-shot expander.
+The expander reads the transcript from the end backward, user and assistant text only, skipping tool output,
+until it has the context the bead needs. It also reads the named files.
+The expander writes the brief and any child beads, records its summary, and exits.
+The front agent dispatches executors, acceptance checks, and cross-family reviews;
+it convenes juries and asks the user. Have an independent worker check the brief against the
+bead before executor dispatch; the executor also checks that match before starting.
+This delegates brief writing; expanders and executors remain one-shot and do not re-delegate.
+
+For smaller settled tasks, write the tree as orchestrator; exploration goes to a short-lived
+worker at the tier it demands. Each small child needs a done-condition a third party can check (a command
 and expected result, or an observable fact), one tier label with a one-line reason, and
 explicit dependencies. Choose the tier by the hardest judgement the work demands:
 `cheap` for lookups, searches, recording known facts, renames, formatting or polling,
@@ -45,23 +66,44 @@ picks; never route around them.
 
 Every child runs on the goal branch, one at a time, in dependency order.
 
-Keep the worker prompt to a few lines: child id, worktree, and standing rules.
-Tell it to read the child and goal, do only this child, append evidence for each
-done-condition clause to its notes, commit on the branch, and leave the bead open.
-It states whether the done-condition holds, with evidence. The bead names the spec.
-Include this rule in the worker prompt: when the bead, goal, code, and repo conventions
-leave more than one defensible answer, do not decide. Append options to the bead's notes
-and end with `DECISION: <the question in one sentence>`. Make small calls with a
-conventional default and note them in the bead.
+Use the binding's one-line dispatch helper when available:
+`scripts/dispatch.sh [--yolo] <bead> <effort> [extra]`. Here effort names a picker lane;
+the returned pick supplies the model, effort, and arguments. The binding maps tiers to lanes.
+Pass `--yolo` only when the session itself runs without permission prompts.
+Set `ORCH_WORKTREE` to the absolute goal worktree path and `ORCH_RUN_DIR` to an absolute
+excluded scratch directory in the main checkout. Set both on dispatch and result calls.
+The helper writes `<bead>[-rN].log`, `.exit`, `.prompt`, `.pick.json`, `.command.json`, `.pid`, and `.summary` there.
+It starts one background worker and returns at once; prior attempts stay intact.
+Exit 0 means launched, not completed; exit 2 means invalid input or launch failure;
+other picker failures, including exit 3 for no admissible pick, are returned unchanged.
+Run `scripts/result.sh <bead>...` for each run's exit code and a summary of at most five lines.
+Its status uses each bead's latest attempt: 0 when all succeeded, 1 for failure or interruption, or 2 for running or missing runs.
+End the orchestrator turn after dispatch; read the result when the worker returns.
+
+The helper supplies the standard prompt. Without the binding, put the same contract in the native brief:
+read the child and goal, do only this child, append evidence for every done-condition clause,
+commit on the goal branch, and leave the bead open. State the scope positively:
+"Write the files this bead names and its notes; change nothing else."
+When the bead, goal, code, and repo conventions leave more than one defensible answer,
+record options and end with `DECISION: <the question in one sentence>`.
+Make small calls with a conventional default and note them in the bead.
+A headless worker has no later turn: it records pending work and stops when blocked.
+Its final reply is a summary of at most five lines: outcome, evidence, and pending work;
+write it to the named main-checkout summary file for the result helper.
+
+Point workers at skill files they can read. For a harness-bundled skill they cannot access,
+copy the needed contract into the worker's scratch directory and name that absolute path in the bead.
+Keep bundled harness text out of the committed skill.
 
 ## 3. Check and review each return
 
 A worker return ending on a `DECISION` line goes to section 4 alone, not a failed
-done-condition check or a review round. Otherwise, the orchestrator checks the
-done-condition itself before closing a child; a worker's "tests pass" is a claim to check.
+done-condition check or a review round. Otherwise, the orchestrator dispatches an independent
+check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
+A reviewer who independently verifies acceptance supplies this check.
 Give each intermediate child one reviewer: `math-review` for a mathematical change,
 otherwise `review` from a different model family than the worker's, subject to
-[local.md](local.md). Use the same brief shape, read-only, ending on one `VERDICT: clean`
+[local.md](local.md). Use the same brief shape, authorizing only the named review report and bead notes, ending on one `VERDICT: clean`
 or `VERDICT: fix` line. Define clean as nothing at medium severity or above.
 For `VERDICT: fix`, triage every finding: evident fix to the next fix worker; not worth
 fixing to the child's notes as an open item; more than one defensible fix to section 4.
@@ -70,7 +112,8 @@ like `VERDICT: fix`, not a retry. Each intervening fix gets a fresh one-shot wor
 child's tier. Close when the done-condition holds and the latest review leaves nothing
 to fix: `VERDICT: clean`, all findings triaged as open items, or the four-round cap met.
 Record remaining items in the child's notes; do not loop on them.
-When a child closes, refresh at once what it built in every structured decision record
+As soon as closure is justified, run `bd close <child>` and
+`bd update <child> --remove-label orch:active`. Then refresh at once what it built in every structured decision record
 it depended on, with complete branch/PR/issue links. Use current ruling data and the binding's
 stored-source record form; local.md covers decisions without a structured record.
 If the done-condition check still fails after round four, stop and report to the user

@@ -1,6 +1,6 @@
 ---
 name: handback-tracker
-description: Use when a handback goes on a tracker (page or Markdown form) under the Handbacks rules in your global instructions; to resume a tracker recorded on a bead; or when the user says check or done about a tracker.
+description: Use when a handback goes on a tracker (page or Markdown form) under the Handbacks rules in your global instructions; to resume a tracker recorded on a bead; or at the start of each user turn in a conversation that owns a tracker.
 ---
 
 # Handback tracker
@@ -16,11 +16,40 @@ Keep completed steps below.
 For document feedback, put each contested point on that page as a decision card, through `jury` when delegated.
 The session revises the working document; never ask the user to edit or comment on the document.
 A deliverable requested as a page is linked from the session's page; working files remain linked evidence.
-Keep the usual inline handback exemptions, but a provisional jury ruling always goes on the session's page.
+When the conversation owns a page, put every handback on it, including single-PR push and merge commands.
+Chat carries the page link and the one next action.
 
 A request to review earlier rulings starts a fresh collection through `jury` and its own `Decision review:` pointer.
 Inside a conversation that already owns a page, this review is the one second page; keep the task's `Handback:` pointer.
 Each page retains its own source state and responses, and resumes from its own pointer.
+
+## Before any handback
+
+Dispatch a mechanical-lane worker to check the draft before handing over commands or decisions,
+in chat or either tracker form. The worker runs this pass; the orchestrator reads its report.
+The tracker owner still reads responses at the start of each user turn; see [Publish and read back](#publish-and-read-back), step 4.
+
+1. Run `scripts/handback-state` for every branch, PR, and issue the handback touches.
+   Use `--checkout` when a step depends on a checkout's freshness. Check other live state
+   through its available tool or script.
+2. Drop steps already done. For state the worker cannot see, say "I can't see X from here"
+   and make the command check before it acts. An unseen queue delivery, for example,
+   needs a delivery command that reports "already filed" when satisfied.
+3. Run `python3 -B scripts/check-commands.py DRAFT.md` on every command block in the draft,
+   including page commands. Put the blocks in fenced shell blocks for the checker.
+   Correct every reported problem before returning the draft.
+4. Report what is done, what is still needed, and what could not be seen, with the checked
+   commands. Hand over only what that report says is still needed, with one line naming
+   what is already done. If no user action remains, give the result alone.
+
+The scripts live beside this skill. Run `scripts/handback-state --help` for selectors:
+`--branch REMOTE BRANCH`, `--pr REPO NUMBER`, `--pr-branch REPO OWNER:BRANCH`,
+`--issue REPO NUMBER`, `--issue-title REPO TITLE`, and `--checkout PATH REMOTE`.
+Repeat selectors for multiple items; `-C PATH` selects the local checkout for branch checks.
+Its exit 0 means all items were checked, including absent items and failed CI;
+1 means at least one item could not be checked; 2 means invalid arguments.
+On 1, retain the unseen-state explanation and a command that checks before acting.
+The command checker exits 0 when all blocks pass, 1 for findings, and 2 for input errors.
 
 ## State and commands
 
@@ -161,9 +190,9 @@ When the diagnostic names a reply, leave the reply unchanged and show the user t
 
 ## Publish and read back
 
-The session owning the tracker renders, publishes and reads its responses on check/done or resumption.
+The session owning the tracker renders, publishes, and reads its responses at the start of each user turn and on resumption.
 This applies to both forms; reading `tee` logs may go to a worker.
-The page's guidance asks the user to say `check` in its owning conversation; there is no background reader.
+A chat message starts the readback even when it concerns something else; there is no background reader.
 
 1. When the repo has `.beads/`, read the bead with `bd show BEAD`.
    Reuse its recorded tracker and state file. With the Artifact tool, read an existing
@@ -193,8 +222,10 @@ The page's guidance asks the user to say `check` in its owning conversation; the
    With no goal, give `Handback: URL; state: ABSOLUTE_PATH` for a task or
    `Decision review: URL; state: ABSOLUTE_PATH` for a review in chat.
    Hand the user the page link and the one next action.
-4. Read responses when the user sends a word in chat, such as "check", "done" or "answered",
-   and before every republish. **Never watch or poll the page.** Use ArtifactData action
+4. At the start of every user turn that will message the user, make the three response lists
+   below your first tool calls, before other work or a reply. Act on new picks, ticks, and notes first.
+   Read again before every republish. This is once per user turn, plus republish checks;
+   **never watch or poll the page.** Use ArtifactData action
    `list` (older harnesses: Artifact action `read_db` with `db_op: "list"`).
    Use a fresh `DBDIR` for each readback. Make these three calls, replacing `URL` with the
    saved artifact URL and `DBDIR` with the absolute directory path:
@@ -262,5 +293,5 @@ In place of step 3, record the absolute Markdown and state paths once, when firs
 `bd update BEAD --append-notes "Handback: ABSOLUTE_MD_PATH; state: ABSOLUTE_STATE_PATH"`.
 For a review, use `Decision review:` and preserve the task's `Handback:` pointer.
 With no goal, give both absolute paths in chat under the task or review label above.
-Link the Markdown file by its absolute path. Chat replaces step 4: the user replies with the step number and, for a decision, their
-choice, note or question. Read command logs, update state and render again at every state change.
+Link the Markdown file by its absolute path. Chat replaces the three lists in step 4: at the start of each user turn, read the latest chat responses
+and tracker state. The user replies with the step number and, for a decision, their choice, note, or question. Read command logs, update state and render again at every state change.
