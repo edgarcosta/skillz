@@ -660,8 +660,8 @@ def step_html(step, text):
             body += '<p><strong>Time:</strong> %s</p>' % text(step["time"])
         if not finished:
             for preview in step.get("previews", []):
-                body += '<details class="appendix"><summary>%s</summary><div class="preview">%s</div></details>' % (
-                    text(preview["title"]), preview_html(preview["path"]))
+                body += '<details class="appendix"><summary>%s - <code>%s</code></summary><div class="preview">%s</div></details>' % (
+                    text(preview["title"]), esc(preview["path"]), preview_html(preview["path"]))
         if step.get("command"):
             copy = '' if finished else '<button type="button" class="copy">Copy command</button>'
             body += '<div class="command">%s<pre>\n%s</pre></div>' % (copy, esc(step["command"]))
@@ -788,7 +788,7 @@ def render_md(state):
                     lines += [prose_md(step[field], text, label) if field in ("why", "success") else
                               label + ": " + text(step[field]), ""]
             for preview in step.get("previews", []):
-                lines += [text(preview["title"]), ""] + ["> " + line for line in read_source(preview["path"]).splitlines()] + [""]
+                lines += [text(preview["title"]) + " - " + md_code(preview["path"]), ""] + ["> " + line for line in read_source(preview["path"]).splitlines()] + [""]
             lines += fenced(step["command"], "bash")
             lines += ["Reply in chat with the step number.", ""]
         else:

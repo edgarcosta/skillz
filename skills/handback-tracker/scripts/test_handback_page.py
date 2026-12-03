@@ -524,16 +524,32 @@ class PreviewsTest(unittest.TestCase):
                 page, _ = self.render(markdown=markdown, finished=True)
                 self.assertIn("Pull request opened", page)
                 self.assertIn("gh pr create --body-file", page)
-                self.assertNotIn("<summary>PR body</summary>", page)
+                self.assertNotIn('class="preview"', page)
                 self.assertNotIn("Fixes **one** bug.", page)
 
     def test_preview_renders_markdown_above_its_command(self):
         page, _ = self.render(markdown=False)
         self.assertIn("&lt;script&gt;", page)
         self.assertNotIn("<script>alert", page)
-        self.assertLess(page.index("<summary>PR body</summary>"), page.index('class="command"'))
+        self.assertLess(page.index("<summary>PR body - "), page.index('class="command"'))
         markdown, _ = self.render(markdown=True)
         self.assertLess(markdown.index("> Fixes **one** bug."), markdown.index("```bash"))
+
+    def test_send_step_names_each_draft_beside_its_preview_title(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            previews = [
+                {"title": "Reply", "path": str(Path(directory) / "reply & draft.md")},
+                {"title": "Correction", "path": str(Path(directory) / "correction.md")},
+            ]
+            for preview in previews:
+                Path(preview["path"]).write_text("Draft for Allan.\n", encoding="utf-8")
+            for markdown in (False, True):
+                with self.subTest(markdown=markdown):
+                    page, _ = self.render(markdown=markdown, previews=previews)
+                    headings = page.splitlines() if markdown else re.findall(r"<summary>(.*?)</summary>", page)
+                    for preview in previews:
+                        heading = next(line for line in headings if preview["title"] in line)
+                        self.assertIn(preview["path"] if markdown else escape(preview["path"]), heading)
 
     @unittest.skipUnless(importlib.util.find_spec("markdown_it"), "markdown_it is not installed")
     def test_preview_formats_markdown_when_available(self):
@@ -553,7 +569,7 @@ class PreviewsTest(unittest.TestCase):
         self.assertIn("<pre>\nFixes **one** bug.", page)
         self.assertNotIn("<strong>one</strong>", page)
 
-    def render(self, markdown, path=None, env=None, finished=False):
+    def render(self, markdown, path=None, env=None, finished=False, previews=None):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             body = Path(directory) / "pr-body.md"
             body.write_text(self.BODY, encoding="utf-8")
@@ -563,6 +579,8 @@ class PreviewsTest(unittest.TestCase):
                 "success": "The pull request exists", "command": "gh pr create --body-file " + str(body),
                 "previews": [{"title": "PR body", "path": path or str(body)}],
             }
+            if previews is not None:
+                step.update(title="Send the drafts", command="Send both previewed texts to Allan.", previews=previews)
             if finished:
                 step.update(status="done", result="Pull request opened")
                 body.unlink()
