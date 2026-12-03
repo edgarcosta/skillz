@@ -42,6 +42,8 @@ The tracker owner still reads responses at the start of each user turn; see [Pub
    commands. Hand over only what that report says is still needed, with one line naming
    what is already done. If no user action remains, give the result alone.
 
+Before each pointer to a push or PR step, including an earlier page, run `python3 -B scripts/handback-page.py pointer STATE.json STEP_ID`; on exit 2, warn the user and refresh that step ahead of queued page updates.
+
 The scripts live beside this skill. Run `scripts/handback-state --help` for selectors:
 `--branch REMOTE BRANCH`, `--pr REPO NUMBER`, `--pr-branch REPO OWNER:BRANCH`,
 `--issue REPO NUMBER`, `--issue-title REPO TITLE`, and `--checkout PATH REMOTE`.
@@ -139,6 +141,8 @@ Run these for the command contract and argument help:
 ```bash
 python3 -B <this directory>/scripts/handback-page.py --help
 python3 -B <this directory>/scripts/handback-page.py render --help
+python3 -B <this directory>/scripts/handback-page.py pointer --help
+python3 -B <this directory>/scripts/handback-page.py published --help
 python3 -B <this directory>/scripts/handback-page.py read --help
 python3 -B <this directory>/scripts/handback-page.py jury --help
 ```

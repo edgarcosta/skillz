@@ -15,7 +15,7 @@ import sys
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})([^\r\n]*)$")
 SHELLS = {"bash", "sh", "shell", "zsh", "ksh"}
-TOKEN = re.compile(r'''(?:[^\s'"\\;&|{}()<>]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|&&|\|\||[;&|{}()<>]''')
+TOKEN = re.compile(r'''(?:[^\s'"\\;&|{}()<>]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|&&|\|[|&]|[;&|{}()<>]''')
 
 
 def shell_blocks(source):
@@ -64,6 +64,29 @@ def transfers(tokens):
     return False
 
 
+def unquoted_single(line, hide_double=False):
+    result = []
+    single = double = False
+    escaped = False
+    for char in line:
+        if escaped:
+            result.append(" " if single else char)
+            escaped = False
+        elif char == "\\" and not single:
+            result.append(" ")
+            escaped = True
+        elif char == "#" and not single and not double and (not result or line[len(result) - 1].isspace()):
+            break
+        elif char == "'" and not double:
+            single = not single
+            result.append(" ")
+        else:
+            if char == '"' and not single:
+                double = not double
+            result.append(" " if single or (hide_double and (double or char == '"')) else char)
+    return "".join(result)
+
+
 def check_line(line, final):
     hits = []
     if len(line) >= 200:
@@ -72,13 +95,27 @@ def check_line(line, final):
         hits.append((len(line.rstrip()), "trailing-backslash"))
     if line.strip() and not final and not line.rstrip().endswith(("&&", ";", "|", "{")):
         hits.append((len(line.rstrip()), "joined-paste"))
+    visible = unquoted_single(line)
+    unquoted = unquoted_single(line, hide_double=True)
+    expansion = re.search(r"\$(?=[A-Za-z_0-9{(])|`", visible) or re.search(r"[*?]|\[(?!\[?\s)", unquoted)
+    if expansion:
+        hits.append((expansion.start() + 1, "shell-expansion"))
+    function = re.search(r"(?<![\w-])(?:[A-Za-z_][\w-]*\s*\(\s*\)|function\s+[A-Za-z_][\w-]*)", unquoted)
+    if function:
+        hits.append((function.start() + 1, "shell-function"))
     tokens = list(TOKEN.finditer(line))
+    command = True
     for index, token in enumerate(tokens):
         raw = token[0]
         if raw.startswith("#") and (token.start() == 0 or line[token.start() - 1].isspace()):
             break
-        if raw in ("|", "||") and not logged_pipe(line):
-            hits.extend((token.start() + offset + 1, "pipe") for offset in range(len(raw)))
+        if raw == "&" and not (token.start() and line[token.start() - 1] in "><") and not line[token.end():].startswith(">"):
+            hits.append((token.start() + 1, "background-command"))
+        if command and visible[token.start():token.end()].strip('"') in {"nohup", "screen", "tmux", "setsid", "disown"}:
+            hits.append((token.start() + 1, "background-command"))
+        command = raw in ("&&", ";", "|", "||", "|&", "{", "}")
+        if raw in ("|", "||", "|&") and not logged_pipe(line):
+            hits.extend((token.start() + offset + 1, "pipe") for offset in range(raw.count("|")))
         if raw in ("-F", "--body-file"):
             path = tokens[index + 1] if index + 1 < len(tokens) else token
             if path is token or not absolute(path[0], tilde=True):

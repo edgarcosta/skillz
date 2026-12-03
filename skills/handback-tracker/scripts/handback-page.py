@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Render a handback state, convert jury replies, or read page responses.
+"""Render a handback state, check a pointer, or read page responses.
+
+Push/PR steps use live selectors: checkout (absolute), remote (configured name),
+branch, repo (owner/name), head (owner:branch), files (repository-relative paths),
+remote_sha (last observed SHA, or null if absent), base (branch-base commit SHA),
+and optional pr (number). Optional checked_prs maps inspected, unrelated PR numbers
+to their head SHAs; a new head requires inspection again.
+Render pins the local branch SHA and exact step in <state stem>.render.json.
+Pointer rechecks the local/remote branch and open/merged PRs, including other
+branches touching the same files. Merged PRs before base are already incorporated.
+Other overlaps require inspection before a new PR; push-only steps skip file lists.
+After HTML publication, save url in state, render and publish, then download the
+published page and pass it to `published STATE.json DOWNLOADED.html`.
+Keep .render.json, .published.json, and the rendered file beside the state.
 
 Exit codes: 0 success; 2 invalid arguments, invalid state, or input/output failure.
 """
@@ -10,6 +23,8 @@ import html
 import json
 import os
 import re
+import runpy
+import shlex
 import sys
 import tempfile
 import unicodedata
@@ -998,6 +1013,146 @@ def convert_jury(state, args):
             temporary.unlink()
 
 
+def sibling_script(name):
+    return runpy.run_path(str(Path(__file__).with_name(name)), run_name="handback_library")
+
+
+def check_commands(state):
+    checker = sibling_script("check-commands.py")
+    for step in state["steps"]:
+        if step["kind"] != "command" or step["status"] != "open":
+            continue
+        lines = step["command"].splitlines()
+        nonblank = [index for index, line in enumerate(lines) if line.strip()]
+        for index, line in enumerate(lines):
+            hits = checker["check_line"](line, not nonblank or index == nonblank[-1])
+            if hits:
+                column, rule = hits[0]
+                raise Usage("step %s command %d:%d %s" % (step["id"], index + 1, column, rule))
+
+
+def step_digest(step):
+    return command_hash(json.dumps(step, sort_keys=True, ensure_ascii=False))
+
+
+def live_selectors(step):
+    live = step.get("live")
+    if not isinstance(live, dict):
+        raise Usage("step needs live selectors: " + step["id"])
+    for field in ("checkout", "remote", "branch", "repo", "head"):
+        if not isinstance(live.get(field), str) or not live[field].strip():
+            raise Usage("live selectors need " + field)
+    if not Path(live["checkout"]).is_absolute() or not re.fullmatch(REPO, live["repo"]):
+        raise Usage("live selectors need an absolute checkout and owner/repo")
+    if not re.fullmatch(r"[A-Za-z0-9-]+:" + re.escape(live["branch"]), live["head"]):
+        raise Usage("live head must be OWNER:BRANCH")
+    if "remote_sha" not in live or (live["remote_sha"] is not None and
+            not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(live["remote_sha"]))):
+        raise Usage("live remote_sha must be a SHA or null for an absent branch")
+    if not isinstance(live.get("files"), list) or not live["files"] or any(
+            not isinstance(path, str) or not path or Path(path).is_absolute() for path in live["files"]):
+        raise Usage("live files must name repository-relative changed files")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(live.get("base", ""))):
+        raise Usage("live base must be the branch-base commit SHA")
+    checked = live.get("checked_prs", {})
+    if not isinstance(checked, dict) or any(not re.fullmatch(r"[1-9][0-9]*", number) or
+            not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(head)) for number, head in checked.items()):
+        raise Usage("live checked_prs must map PR numbers to inspected head SHAs")
+    if "pr" in live and (type(live["pr"]) is not int or live["pr"] < 1):
+        raise Usage("live pr must be a positive number")
+    return live
+
+
+def render_record(state, output, md, content):
+    record = dict(output=str(Path(output).resolve()), digest=command_hash(content),
+                  markdown=md, url=state.get("url"), steps={})
+    helper = None
+    for step in state["steps"]:
+        if step["status"] != "open" or step["kind"] != "command":
+            continue
+        entry = dict(digest=step_digest(step))
+        if "live" in step:
+            live = live_selectors(step)
+            helper = helper or sibling_script("handback-state")
+            try:
+                entry["local_sha"] = helper["sha"](helper["git"](live["checkout"], "rev-parse", "--verify",
+                                                                "refs/heads/" + live["branch"] + "^{commit}"))
+            except helper["CheckError"] as error:
+                raise Usage(str(error)) from error
+        record["steps"][step["id"]] = entry
+    return record
+
+
+def checked_render(state, path):
+    record = load(Path(path).with_suffix(".render.json"))
+    if record["url"] != state.get("url") or record["digest"] != command_hash(read_source(record["output"])):
+        raise Usage("page differs from latest render; render and publish again")
+    return record
+
+
+def publication(state, path, page):
+    record = checked_render(state, path)
+    if record["markdown"] or not state.get("url"):
+        raise Usage("publication needs an HTML render and saved URL")
+    if command_hash(read_source(page)) != record["digest"]:
+        raise Usage("publication differs from latest render")
+    Path(path).with_suffix(".published.json").write_text(
+        json.dumps(dict(url=state["url"], digest=record["digest"])) + "\n", encoding="utf-8")
+
+
+def pointer(state, path, sid):
+    step = next((step for step in state["steps"] if step["id"] == sid), None)
+    if step is None or step["kind"] != "command" or step["status"] != "open":
+        raise Usage("pointer needs an open command step")
+    check_commands(dict(steps=[step]))
+    live = live_selectors(step)
+    record = checked_render(state, path)
+    entry = record["steps"].get(sid, {})
+    if entry.get("digest") != step_digest(step):
+        raise Usage("step differs from latest render")
+    if not record["markdown"]:
+        saved = Path(path).with_suffix(".published.json")
+        if not saved.exists() or load(saved) != dict(url=state.get("url"), digest=record["digest"]):
+            raise Usage("latest render needs a matching publication record")
+    helper = sibling_script("handback-state")
+    try:
+        branch = helper["branch_snapshot"](live["checkout"], live["remote"], live["branch"])
+        if branch["local"] != entry.get("local_sha"):
+            raise Usage("local branch moved; refresh this step before pointing to it")
+        if branch["remote"] != live["remote_sha"]:
+            raise Usage("remote branch moved; refresh the push and its lease")
+        lexer = shlex.shlex(step["command"], posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        words = list(lexer)
+        push = "git" in words and "push" in words
+        create = "gh" in words and "pr" in words and "create" in words
+        if push:
+            if branch["local"] == branch["remote"]:
+                raise Usage("remote branch already at local SHA; drop the push")
+            if live["remote"] not in words or live["branch"] not in words:
+                raise Usage("push command differs from live branch selectors")
+            if branch["remote"] is not None:
+                lease = "--force-with-lease=refs/heads/%s:%s" % (live["branch"], branch["remote"])
+                if lease not in words:
+                    raise Usage("push needs the current remote SHA in its explicit lease")
+        helper["git"](live["checkout"], "merge-base", "--is-ancestor", live["base"], branch["local"])
+        since = helper["git"](live["checkout"], "show", "-s", "--format=%cI", live["base"])
+        matches = helper["matching_prs"](live["repo"], live["files"] if create else (), live["head"], since)
+        for match in matches:
+            if match["same_branch"]:
+                if create or match["state"] == "merged":
+                    raise Usage("PR already %s: %s; refresh the step" % (match["state"], match["url"]))
+                if live.get("pr") != match["number"]:
+                    raise Usage("existing PR differs from live pr selector: " + match["url"])
+            elif create and live.get("checked_prs", {}).get(str(match["number"])) != match["head"]:
+                raise Usage("PR touches the same files: %s; check it before offering another PR" % match["url"])
+        if live.get("pr") and not any(match["number"] == live["pr"] for match in matches):
+            raise Usage("selected PR is no longer open for this branch")
+    except helper["CheckError"] as error:
+        raise Usage("cannot check live state: " + str(error)) from error
+    print("Step %d: %s - %s" % (step["num"], step["title"], state.get("url") or record["output"]))
+
+
 def main():
     parser = Parser(description=__doc__, epilog=(
         'Publish HTML with capabilities {"db":{}}. Read takes DBDIR from ArtifactData list out_dir: '
@@ -1014,6 +1169,13 @@ def main():
     render.add_argument("state")
     render.add_argument("-o", "--output", required=True)
     render.add_argument("--md", action="store_true")
+    point = subs.add_parser("pointer", help="live-check a rendered push or PR step immediately before linking it",
+                            description=__doc__)
+    point.add_argument("state")
+    point.add_argument("step", metavar="STEP_ID")
+    published = subs.add_parser("published", help="record an HTML publication from its downloaded page")
+    published.add_argument("state")
+    published.add_argument("page", help="HTML read back from the published page")
     read = subs.add_parser("read", help="report done commands, current ticks, decision picks and unanswered notes")
     read.add_argument("state")
     read.add_argument("dbdir", metavar="DBDIR")
@@ -1038,9 +1200,16 @@ def main():
         validate(state, render=args.action == "render")
         if args.action == "render":
             validate_short_decisions(state)
+        if args.action == "pointer":
+            pointer(state, args.state, args.step)
+            return 0
+        if args.action == "published":
+            publication(state, args.state, args.page)
+            return 0
         if args.action == "read":
             print(read_responses(state, Path(args.dbdir)), end="")
         else:
+            check_commands(state)
             snapshot = Path(args.state).with_suffix(".numbers.json")
             numbers = step_numbers(state, load(snapshot) if snapshot.exists() else {})
             now = state["now"]
@@ -1055,7 +1224,9 @@ def main():
             state["now"] = ("%d %s waiting for your ruling; %s" % (held, "decision" if held == 1 else "decisions", now)
                             if held else now)
             content = render_md(state) if args.md else render_html(state)
+            record = render_record(state, args.output, args.md, content)
             Path(args.output).write_text(content, encoding="utf-8")
+            Path(args.state).with_suffix(".render.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             snapshot.write_text(json.dumps(numbers, indent=2) + "\n", encoding="utf-8")
     except (Usage, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print("handback-page: " + str(error), file=sys.stderr)

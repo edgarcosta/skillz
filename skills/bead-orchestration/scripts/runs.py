@@ -23,7 +23,8 @@ def dispatch(bead, lane, extra, yolo):
     worktree, directory = run_dir()
     child = json.loads(subprocess.check_output(['bd', 'show', bead, '--json'], cwd=worktree))[0]
     tiers = [label for label in child.get('labels', []) if label.startswith('tier:')]
-    if len(tiers) != 1 or tiers[0] not in ('tier:cheap', 'tier:mid', 'tier:top') or not child.get('acceptance'):
+    if (len(tiers) != 1 or tiers[0] not in ('tier:cheap', 'tier:mid', 'tier:top')
+            or not child.get('acceptance_criteria')):
         raise ValueError('work child needs one valid tier label and a done-condition')
     parents = [dep['id'] for dep in child.get('dependencies', []) if dep.get('dependency_type') == 'parent-child']
     if len(parents) != 1:

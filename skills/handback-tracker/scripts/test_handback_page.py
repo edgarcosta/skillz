@@ -737,5 +737,175 @@ class ReadResponsesTest(unittest.TestCase):
                              "74. ordinary: pick B\n")
 
 
+class CommandPointerCLI(unittest.TestCase):
+    def setUp(self):
+        scratch = Path.cwd() / "_worktrees/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name)
+        self.source = self.work / "state.json"
+        self.output = self.work / "page.md"
+        self.step = dict(id="push", num=1, kind="command", status="open", title="Push the fix",
+                         where="Local shell", why="Publish the fix", success="The branch exists",
+                         command="echo ready")
+        self.state = dict(title="Release tracker", goal="Finish release", now="Push the fix",
+                          updated="2026-12-02", steps=[self.step], after=[], sessions=[], done=[], side_notes=[])
+        self.env = dict(os.environ)
+
+    def cli(self, action, *args, code=0):
+        self.source.write_text(json.dumps(self.state))
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), action, str(self.source), *map(str, args)],
+                                cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def render(self, code=0, md=True):
+        return self.cli("render", "-o", self.output, *(["--md"] if md else []), code=code)
+
+    def git(self, *args):
+        result = subprocess.run(["git", "-C", str(self.work), *args], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def live_branch(self):
+        self.git("init", "-b", "fix/demo")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "base")
+        self.git("init", "--bare", str(self.work / "remote.git"))
+        self.git("remote", "add", "origin", str(self.work / "remote.git"))
+        self.step["command"] = "git push -u origin fix/demo"
+        self.step["live"] = dict(checkout=str(self.work), remote="origin", branch="fix/demo",
+                                 repo="example/project", head="contributor:fix/demo", files=["fix.py"], remote_sha=None,
+                                 base=self.git("rev-parse", "HEAD"))
+        self.pull_rows = []
+        self.pull_files = []
+        binary = self.work / "bin"
+        binary.mkdir()
+        gh = binary / "gh"
+        gh.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
+                      "data=json.loads(Path(os.environ['POINTER_FIXTURE']).read_text())\n"
+                      "endpoint=sys.argv[2]\n"
+                      "with open(os.environ['POINTER_FIXTURE']+'.calls', 'a') as log: log.write(endpoint+'\\n')\n"
+                      "rows=data['files'] if '/files?' in endpoint else [row for row in data['pulls'] if row['state'] == ('closed' if 'state=closed' in endpoint else 'open')]\n"
+                      "print(json.dumps([rows] if '--paginate' in sys.argv else rows))\n")
+        gh.chmod(0o755)
+        self.env.update(PATH=str(binary) + os.pathsep + os.environ["PATH"],
+                        POINTER_FIXTURE=str(self.work / "pulls.json"))
+        self.set_pulls([])
+
+    def set_pulls(self, pulls, files=None):
+        (self.work / "pulls.json").write_text(json.dumps(dict(pulls=pulls, files=files or [])))
+
+    def test_render_refuses_open_commands_without_replacing_page(self):
+        for md in (True, False):
+            self.step["command"] = "echo ready"
+            self.render(md=md)
+            previous = self.output.read_bytes()
+            for command in ('echo "$PWD/pr-body.md"', 'open_pr() { gh pr create; }', 'nohup make', 'cat /work/body | gh pr create -F -'):
+                self.step["command"] = command
+                self.render(code=2, md=md)
+                self.assertEqual(self.output.read_bytes(), previous)
+            self.step.update(status="done", result="Already run")
+            self.render(md=md)
+            self.step.update(status="open")
+
+    def test_pointer_accepts_a_semicolon_terminated_push(self):
+        self.live_branch()
+        self.step["command"] += ";"
+        self.render()
+        self.cli("pointer", "push")
+
+    def test_pointer_rechecks_branch_after_commit(self):
+        self.live_branch()
+        self.render()
+        self.cli("pointer", "push")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "move")
+        self.assertIn("local branch moved", self.cli("pointer", "push", code=2).stderr)
+
+    def test_pointer_binds_command_and_rendered_file(self):
+        self.live_branch()
+        self.render()
+        self.step["command"] += " --dry-run"
+        self.assertIn("differs from latest render", self.cli("pointer", "push", code=2).stderr)
+        self.render()
+        self.output.write_text("old page")
+        self.assertIn("differs from latest render", self.cli("pointer", "push", code=2).stderr)
+
+    def test_pointer_requires_the_live_remote_lease(self):
+        self.live_branch()
+        self.git("push", "origin", "fix/demo")
+        previous = self.git("rev-parse", "HEAD")
+        self.step["live"]["remote_sha"] = previous
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "fix")
+        self.render()
+        self.assertIn("explicit lease", self.cli("pointer", "push", code=2).stderr)
+        self.step["command"] += " --force-with-lease=refs/heads/fix/demo:" + previous
+        self.render()
+        self.cli("pointer", "push")
+
+    def test_pointer_detects_remote_action_already_done(self):
+        self.live_branch()
+        self.render()
+        self.git("push", "origin", "fix/demo")
+        self.assertIn("remote branch moved", self.cli("pointer", "push", code=2).stderr)
+
+    def test_pointer_rejects_existing_and_overlapping_prs(self):
+        self.live_branch()
+        self.step["command"] = "gh pr create -R example/project -H contributor:fix/demo -F /work/body.md"
+        self.render()
+        for merged in (False, True):
+            row = dict(number=42, state="closed" if merged else "open", merged_at="2099-12-02T00:00:00Z" if merged else None, updated_at="2099-12-02T00:00:00Z",
+                       html_url="https://github.com/example/project/pull/42", head=dict(label="contributor:fix/demo", sha="a" * 40))
+            self.set_pulls([row])
+            self.assertIn("PR already", self.cli("pointer", "push", code=2).stderr)
+            row["head"]["label"] = "someone:other-fix"
+            self.set_pulls([row], [dict(filename="fix.py")])
+            self.assertIn("same files", self.cli("pointer", "push", code=2).stderr)
+            self.set_pulls([row], [dict(filename="unrelated.py")])
+            self.cli("pointer", "push")
+
+    def test_pointer_ignores_old_merges_and_binds_inspected_overlaps(self):
+        self.live_branch()
+        self.step["command"] = "gh pr create -R example/project -H contributor:fix/demo -F /work/body.md"
+        row = dict(number=42, state="closed", merged_at="2000-01-01T00:00:00Z",
+                   updated_at="2099-12-02T00:00:00Z", html_url="https://github.com/example/project/pull/42",
+                   head=dict(label="someone:other-fix", sha="a" * 40))
+        self.set_pulls([row], [dict(filename="fix.py")])
+        self.render()
+        self.cli("pointer", "push")
+        row["merged_at"] = "2099-12-02T00:00:00Z"
+        self.set_pulls([row], [dict(filename="fix.py")])
+        self.assertIn("same files", self.cli("pointer", "push", code=2).stderr)
+        self.step["live"]["checked_prs"] = {"42": "a" * 40}
+        self.render()
+        self.cli("pointer", "push")
+        row["head"]["sha"] = "b" * 40
+        self.set_pulls([row], [dict(filename="fix.py")])
+        self.assertIn("same files", self.cli("pointer", "push", code=2).stderr)
+
+    def test_push_only_pointer_does_not_fetch_pr_files(self):
+        self.live_branch()
+        row = dict(number=42, state="open", merged_at=None, updated_at="2099-12-02T00:00:00Z",
+                   html_url="https://github.com/example/project/pull/42", head=dict(label="someone:other", sha="a" * 40))
+        self.set_pulls([row], [dict(filename="fix.py")])
+        self.render()
+        self.cli("pointer", "push")
+        calls = Path(self.env["POINTER_FIXTURE"] + ".calls").read_text()
+        self.assertNotIn("/files?", calls)
+
+    def test_html_pointer_needs_matching_publication(self):
+        self.live_branch()
+        self.state["url"] = "https://example.com/tracker"
+        self.render(md=False)
+        self.assertIn("publication", self.cli("pointer", "push", code=2).stderr)
+        published = self.work / "published.html"
+        published.write_bytes(self.output.read_bytes())
+        self.cli("published", published)
+        self.cli("pointer", "push")
+        self.step["command"] += " --dry-run"
+        self.render(md=False)
+        self.assertIn("publication", self.cli("pointer", "push", code=2).stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 Repeat item options to check several items in one invocation. Use named Git remotes.
 PR branch lookup takes OWNER:BRANCH and selects its newest PR, including closed ones.
 Issue titles match exactly; duplicate titles require a lookup by number.
+File searches use --since to include open PRs and PRs merged since the branch base.
 Checkout checks fetch the remote's current default branch into FETCH_HEAD.
 They leave the checkout's branch and files unchanged.
 
@@ -13,6 +14,7 @@ Exit 0: all items checked; 1: at least one cannot-check result; 2: bad arguments
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -57,18 +59,27 @@ def sha(value):
     return value
 
 
-def branch_state(path, remote, branch):
+def branch_snapshot(path, remote, branch):
     remote_name(path, remote)
     ref = "refs/heads/" + branch
     git(path, "check-ref-format", ref)
     local = sha(git(path, "rev-parse", "--verify", ref + "^{commit}"))
     rows = git(path, "ls-remote", "--heads", remote, ref).splitlines()
     if not rows:
-        return "absent local=" + local
+        return dict(local=local, remote=None)
     fields = rows[0].split()
     if len(rows) != 1 or len(fields) != 2 or fields[1] != ref:
         raise CheckError("unexpected ls-remote response")
     current = sha(fields[0])
+    return dict(local=local, remote=current)
+
+
+def branch_state(path, remote, branch):
+    snapshot = branch_snapshot(path, remote, branch)
+    local, current = snapshot["local"], snapshot["remote"]
+    ref = "refs/heads/" + branch
+    if current is None:
+        return "absent local=" + local
     if current == local:
         return "at-local-sha sha=" + local
     return ("at-another-sha local=%s remote=%s --force-with-lease=%s:%s" %
@@ -77,6 +88,50 @@ def branch_state(path, remote, branch):
 
 def github_json(endpoint):
     return json.loads(run("gh", "api", endpoint))
+
+
+def github_pages(endpoint):
+    pages = json.loads(run("gh", "api", endpoint, "--paginate", "--slurp"))
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        raise CheckError("expected paginated lists from GitHub")
+    return [row for page in pages for row in page]
+
+
+def timestamp(value):
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return result if result.tzinfo else result.replace(tzinfo=timezone.utc)
+
+
+def matching_prs(repo, files=(), head=None, since=None):
+    if since is None:
+        raise CheckError("PR file search requires a branch-base date")
+    cutoff = timestamp(since)
+    rows = github_pages("repos/%s/pulls?state=open&per_page=100" % repo)
+    page = 1
+    while True:
+        closed = github_json("repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=%d" % (repo, page))
+        if not isinstance(closed, list):
+            raise CheckError("expected a PR list from GitHub")
+        for row in closed:
+            if row["merged_at"] and timestamp(row["merged_at"]) >= cutoff:
+                rows.append(row)
+        if len(closed) < 100 or timestamp(closed[-1]["updated_at"]) < cutoff:
+            break
+        page += 1
+    matches = []
+    for row in rows:
+        same_branch = head is not None and row["head"]["label"] == head
+        touched = set()
+        if files and not same_branch:
+            changes = github_pages("repos/%s/pulls/%s/files?per_page=100" % (repo, row["number"]))
+            for change in changes:
+                touched.add(change["filename"])
+                if "previous_filename" in change:
+                    touched.add(change["previous_filename"])
+        if same_branch or touched.intersection(files):
+            matches.append(dict(number=row["number"], url=row["html_url"], head=sha(row["head"]["sha"]),
+                                state="merged" if row["merged_at"] else "open", same_branch=same_branch))
+    return matches
 
 
 def github_item(repo, collection, number):
@@ -184,15 +239,19 @@ def main():
             ("branch", ("REMOTE", "BRANCH"), "compare a local branch with a named remote"),
             ("pr", ("REPO", "NUMBER"), "look up a pull request by number"),
             ("pr-branch", ("REPO", "OWNER:BRANCH"), "look up the newest PR for an owner's branch"),
+            ("pr-files", ("REPO", "FILE"), "find open and merged PRs touching a file on any branch"),
             ("issue", ("REPO", "NUMBER"), "look up an issue by number"),
             ("issue-title", ("REPO", "TITLE"), "look up an issue by exact title"),
             ("checkout", ("PATH", "REMOTE"), "count commits behind a remote's default branch")):
         parser.add_argument("--" + option, action=Item, nargs=2, metavar=metavar, help=help_text)
+    parser.add_argument("--since", help="branch-base commit date for --pr-files (ISO 8601)")
     args = parser.parse_args()
     if not args.items:
         parser.error("at least one item is required")
     for kind, (first, second) in args.items:
-        if kind in ("pr", "pr_branch", "issue", "issue_title"):
+        if kind == "pr_files" and not args.since:
+            parser.error("--pr-files requires --since with the branch-base date")
+        if kind in ("pr", "pr_branch", "pr_files", "issue", "issue_title"):
             if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", first):
                 parser.error("REPO must be OWNER/NAME")
             if kind in ("pr", "issue") and not re.fullmatch(r"[1-9][0-9]*", second):
@@ -213,6 +272,8 @@ def main():
                 result = branch_state(args.C, first, second)
             elif kind == "checkout":
                 result = checkout_state(Path(first), second)
+            elif kind == "pr_files":
+                result = json.dumps(matching_prs(first, files=[second], since=args.since))
             elif kind.startswith("pr"):
                 result = pr_state(first, second, by_branch=kind == "pr_branch")
             else:
