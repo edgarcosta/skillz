@@ -550,17 +550,18 @@ class NamedReferencesTest(unittest.TestCase):
                         if markdown:
                             command.append("--md")
                         result = subprocess.run(command, capture_output=True, text=True)
+                        if not repo:
+                            self.assertEqual(result.returncode, 2, result.stderr)
+                            self.assertIn("goal", result.stderr)
+                            self.assertFalse(output.exists())
+                            continue
                         self.assertEqual(result.returncode, 0, result.stderr)
                         content = output.read_text(encoding="utf-8")
                     for label, number in references + [("#83", "83")]:
                         url = "https://github.com/Magma-Maths/core/issues/" + number
                         link = ("[%s](%s)" % (label, url) if markdown else
                                 '<a href="%s">%s</a>' % (url, label))
-                        if repo:
-                            self.assertIn(link, content)
-                        else:
-                            self.assertIn(label, content)
-                            self.assertNotIn(url, content)
+                        self.assertIn(link, content)
                     external = ("[PR 80](https://example.com/review)" if markdown else
                                 '<a href="https://example.com/review">PR 80</a>')
                     self.assertIn(external, content)

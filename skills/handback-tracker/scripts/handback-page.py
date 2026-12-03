@@ -305,6 +305,63 @@ def esc(value):
     return html.escape(str(value), quote=True)
 
 
+def validate_reference_links(state):
+    if state.get("repo"):
+        return
+
+    def check(value, path):
+        if isinstance(value, str):
+            for match in LINK.finditer(value):
+                if ((match["number"] and not match["repo"] and "#" in match[0]) or
+                        (match["target"] and re.fullmatch(r"#[0-9]+", match["target"]))):
+                    raise Usage("missing repo for issue reference in " + path)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                check(item, "%s[%d]" % (path, index))
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                check(item, path + "." + key)
+
+    def fields(value, names, path):
+        for name in names:
+            if name in value:
+                check(value[name], path + "." + name)
+
+    fields(state, ("title", "goal", "now", "updated", "done", "side_notes"), "state")
+    for index, step in enumerate(state["steps"]):
+        path = "state.steps[%d]" % index
+        fields(step, ("title", "where", "why", "success", "time") if step["kind"] == "command" else
+               ("title", "context", "recommendation", "ruling", "built"), path)
+        if step["status"] == "done":
+            fields(step, ("result",) if step["kind"] == "command" else ("answer",), path)
+        elif step["kind"] == "command":
+            for preview_index, preview in enumerate(step.get("previews", [])):
+                preview_path = "%s.previews[%d]" % (path, preview_index)
+                check(preview["title"], preview_path + ".title")
+        if step["kind"] == "decision":
+            for option_index, option in enumerate(step.get("options", [])):
+                fields(option, ("id", "label"), "%s.options[%d]" % (path, option_index))
+            if "jury" in step:
+                fields(step["jury"], ("agreement",), path + ".jury")
+                for row_index, row in enumerate(step["jury"]["lines"]):
+                    fields(row, ("juror", "model"),
+                           "%s.jury.lines[%d]" % (path, row_index))
+            for note_id, answer in step.get("replies", {}).items():
+                check(answer, path + ".replies." + note_id)
+                if note_id in step.get("notes", {}):
+                    check(step["notes"][note_id], path + ".notes." + note_id)
+    for index, item in enumerate(state["after"]):
+        fields(item, ("owner", "title"), "state.after[%d]" % index)
+    if len(state["sessions"]) > 1:
+        for index, row in enumerate(state["sessions"]):
+            fields(row, ("session", "owns", "state"), "state.sessions[%d]" % index)
+    for index, item in enumerate(state.get("appendix", [])):
+        fields(item, ("title",), "state.appendix[%d]" % index)
+    for index, group in enumerate(state.get("groups", [])):
+        if any(step["status"] == "open" and step["id"] in group["steps"] for step in state["steps"]):
+            check(group["title"], "state.groups[%d].title" % index)
+
+
 def linked_text(value, repo, markdown=False):
     text = md_text if markdown else esc
     value = str(value)
@@ -1201,6 +1258,7 @@ def main():
         validate(state, render=args.action == "render")
         if args.action == "render":
             validate_short_decisions(state)
+            validate_reference_links(state)
         if args.action == "pointer":
             pointer(state, args.state, args.step)
             return 0

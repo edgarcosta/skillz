@@ -78,8 +78,11 @@ The JSON fields are:
 
 - `title` (two to four words), `goal`, `now` (whose move and one next action), `updated`;
   `steps`, `after`, `sessions`, `done`, `side_notes` (lists); `url` once published.
-- With optional `repo` (`owner/name`) set, every `#N` in prose links to issue or pull request N of that repository.
-  Refer to steps as "step 3". URLs, `[label](url)` and `owner/name#N` link on every page.
+- Optional `repo` (`owner/name`) makes bare `#N` references link to that repository's issues and pull requests.
+  Without `repo`, `render` exits 2 and names a field containing a bare `#N` that would be linked.
+  Command text, questions, juror replies, preview bodies, and appendix text are exempt.
+  Write references to other repositories as `owner/name#N`; short forms such as `name#N` stay plain.
+  Refer to steps as "step 3". URLs, `[label](url)`, and `owner/name#N` link on every page.
 - Each step: stable `id` and positive integer `num`, `kind` (`command` or `decision`),
   `status` (`open` or `done`), `title`. Optional `priority`, a positive integer with 1 most important,
   orders open members within each group by priority, then `num`, with unprioritized members last; numbers do not change.
