@@ -659,6 +659,90 @@ class PreviewsTest(unittest.TestCase):
                 return output.read_text(encoding="utf-8"), result
             return None, result
 
+class PostingPreviewsTest(unittest.TestCase):
+    COMMANDS = ("pr create", "pr edit", "pr comment", "pr review", "issue create",
+                "issue comment", "issue edit", "release create", "api")
+    API_RAW_FIELDS = ('-f "FIELD"', '-f"FIELD"', '-f="FIELD"', '--raw-field "FIELD"', '--raw-field="FIELD"')
+    API_FIELDS = ('-F "FIELD"', '-F"FIELD"', '-F="FIELD"', '--field "FIELD"', '--field="FIELD"')
+
+    def render(self, command, markdown, preview="matching"):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+            work = Path(directory)
+            body = work / "body draft.md"
+            other = work / "other.md"
+            body.write_text("The proposed body.\n", encoding="utf-8")
+            other.write_text("An unrelated draft.\n", encoding="utf-8")
+            step = {"id": "post", "num": 1, "kind": "command", "status": "open",
+                    "title": "Post the draft", "where": "Local shell", "why": "Publish the change",
+                    "success": "The draft is posted",
+                    "command": command.replace("BODY", str(body)).replace("RELATIVE", str(body.relative_to(Path.home())))}
+            if preview != "missing":
+                step["previews"] = [{"title": "Draft", "path": str(body if preview == "matching" else other)}]
+            state = {"title": "Release tracker", "goal": "Finish release", "now": "Review steps",
+                     "updated": "2026-12-03", "steps": [step], "after": [], "sessions": [],
+                     "done": [], "side_notes": []}
+            source, output = work / "state.json", work / "page"
+            source.write_text(json.dumps(state), encoding="utf-8")
+            args = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+            result = subprocess.run(args + (["--md"] if markdown else []), capture_output=True, text=True)
+            return result, output.read_text() if output.exists() else ""
+
+    def test_render_rejects_missing_or_unrelated_body_previews(self):
+        commands = ['gh ' + command + ' ' + ('--input' if command == 'api' else
+                    '--notes-file' if command == 'release create' else '--body-file') + ' "BODY"'
+                    for command in self.COMMANDS]
+        commands += ['gh api repos/owner/repo/issues ' + flag.replace('FIELD', key + '=@BODY')
+                     for flag in self.API_FIELDS for key in ('body', 'description')]
+        for command in commands:
+            for preview in ("missing", "unrelated"):
+                for markdown in (False, True):
+                    with self.subTest(command=command, preview=preview, markdown=markdown):
+                        result, page = self.render('echo ready && ' + command, markdown, preview)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn("post", result.stderr)
+                        self.assertIn("body draft.md", result.stderr)
+                        self.assertEqual(page, "")
+
+    def test_render_rejects_inline_bodies_even_with_a_preview(self):
+        for command in self.COMMANDS:
+            if command == 'api':
+                bodies = tuple(flag.replace('FIELD', 'body=Proposed text')
+                               for flag in self.API_RAW_FIELDS + self.API_FIELDS)
+                bodies += tuple(flag.replace('FIELD', 'body=@BODY') for flag in self.API_RAW_FIELDS)
+            elif command == 'release create':
+                bodies = ('-n "Proposed text"', '--notes="Proposed text"', '-nProposed')
+            else:
+                bodies = ('-b "Proposed text"', '--body="Proposed text"', '-bProposed')
+            for body in bodies:
+                for markdown in (False, True):
+                    with self.subTest(command=command, body=body, markdown=markdown):
+                        result, page = self.render('gh ' + command + ' ' + body, markdown)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn("post", result.stderr)
+                        self.assertIn("inline body", result.stderr)
+                        self.assertEqual(page, "")
+
+    def test_render_accepts_matching_previews_and_commands_without_bodies(self):
+        commands = ['gh ' + command + ' ' + ('--notes-file' if command == 'release create' else '--body-file') + ' "BODY"'
+                    for command in self.COMMANDS[:-1]]
+        commands += ['gh api repos/owner/repo/issues --input="BODY"',
+                     'gh api repos/owner/repo/issues -F "body=@BODY" -F active=true',
+                     'gh pr create -F ~/"RELATIVE"', 'gh release create v1.0 -F "BODY"',
+                     'gh pr create -F"BODY"', 'gh issue comment -F "BODY"',
+                     'gh pr edit --body-file="BODY"', 'gh pr review --approve',
+                     'gh pr edit --add-label documentation', 'echo \'gh pr comment --body text\'']
+        commands += ['gh api repos/owner/repo/issues ' + flag.replace('FIELD', field)
+                     for flag in self.API_FIELDS for field in ('body=@BODY', 'description=@BODY', 'active=true')]
+        commands += ['gh api repos/owner/repo/issues ' + flag.replace('FIELD', field)
+                     for flag in self.API_RAW_FIELDS for field in ('description=@BODY', 'active=true')]
+        for command in commands:
+            for markdown in (False, True):
+                with self.subTest(command=command, markdown=markdown):
+                    result, page = self.render(command, markdown)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("The proposed body.", page)
+
+
 class WaitingDecisionsTest(unittest.TestCase):
     def card(self, sid, num, ruling, **extra):
         step = {
@@ -927,7 +1011,9 @@ class CommandPointerCLI(unittest.TestCase):
 
     def test_pointer_rejects_existing_and_overlapping_prs(self):
         self.live_branch()
-        self.step["command"] = "gh pr create -R example/project -H contributor:fix/demo -F /work/body.md"
+        body = self.work / "body.md"
+        body.write_text("Fix the bug.\n", encoding="utf-8")
+        self.step.update(command="gh pr create -F " + str(body), previews=[dict(title="PR body", path=str(body))])
         self.render()
         for merged in (False, True):
             row = dict(number=42, state="closed" if merged else "open", merged_at="2099-12-02T00:00:00Z" if merged else None, updated_at="2099-12-02T00:00:00Z",
@@ -942,7 +1028,9 @@ class CommandPointerCLI(unittest.TestCase):
 
     def test_pointer_ignores_old_merges_and_binds_inspected_overlaps(self):
         self.live_branch()
-        self.step["command"] = "gh pr create -R example/project -H contributor:fix/demo -F /work/body.md"
+        body = self.work / "body.md"
+        body.write_text("Fix the bug.\n", encoding="utf-8")
+        self.step.update(command="gh pr create -F " + str(body), previews=[dict(title="PR body", path=str(body))])
         row = dict(number=42, state="closed", merged_at="2000-01-01T00:00:00Z",
                    updated_at="2099-12-02T00:00:00Z", html_url="https://github.com/example/project/pull/42",
                    head=dict(label="someone:other-fix", sha="a" * 40))

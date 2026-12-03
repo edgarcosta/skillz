@@ -118,7 +118,15 @@ def check_line(line, final):
             hits.extend((token.start() + offset + 1, "pipe") for offset in range(raw.count("|")))
         if raw in ("-F", "--body-file"):
             path = tokens[index + 1] if index + 1 < len(tokens) else token
-            if path is token or not absolute(path[0], tilde=True):
+            body = path[0]
+            if raw == "-F" and any(a[0] == "gh" and b[0] == "api" for a, b in zip(tokens, tokens[1:])):
+                field = shlex.split(body)
+                if len(field) == 1 and "=" in field[0]:
+                    value = field[0].split("=", 1)[1]
+                    if not value.startswith("@"):
+                        continue
+                    body = shlex.quote(value[1:])
+            if path is token or not absolute(body, tilde=True):
                 hits.append((path.start() + 1, "body-file-absolute"))
         elif raw.startswith("--body-file="):
             path = raw[len("--body-file="):]
