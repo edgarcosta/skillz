@@ -60,6 +60,12 @@ the commands write this skill's directory as `<this directory>`.
 
 Use the writing-for-humans skill for all authored prose in either tracker form, including jury cards;
 keep quoted juror lines and source text verbatim.
+For each open decision, read `../i-have-adhd/SKILL.md` when present and apply its output rules
+to the title, context, recommendation, and option labels only. When absent, lead with the choice, make the next action
+obvious, and remove tangents. Context states the concrete event that went wrong, the choice,
+and what happens if the user does nothing. Render enforces the short form: title at most 15 words;
+context at most 3 sentences and 60 words; recommendation at most 2 sentences; option labels at most
+12 words. Keep the exact jury question in `question`, shown as closed evidence in HTML.
 For each command, Where names the machine and shell. Why explains its effect and whether it changes
 anything. Success says what proves
 it worked and who checks. Follow the Handbacks rules in your global instructions for runnable
@@ -184,6 +190,8 @@ Held cards keep their `RUN~LABEL` ids after approval. Keep the recorded bead id 
 the ruling line on every later mirror; use that bead for the current-record check.
 Conversion leaves page responses and number reservations to the usual read and render commands.
 
+Conversion keeps full proposed labels in the editable state. Before rendering, shorten any overlong
+option label and keep `jury.support` unchanged; its option ids preserve the votes beside the short labels.
 After conversion, read the replies, then write each decision's `agreement` and revise its
 `recommendation` in the output state before rendering. Omit agreement unless every replying juror makes that point.
 When the diagnostic names a reply, leave the reply unchanged and show the user the diagnostic with that reply.

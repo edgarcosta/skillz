@@ -244,6 +244,25 @@ def validate(state, render=False):
     prose(state)
 
 
+def validate_short_decisions(state):
+    for step in state["steps"]:
+        if step["kind"] != "decision" or step["status"] != "open":
+            continue
+        sid = step["id"]
+        fields = [("title", step["title"], 15, None),
+                  ("context", step.get("context", ""), 60, 3),
+                  ("recommendation", step["recommendation"], None, 2)]
+        fields += [("options.%s.label" % option["id"], option["label"], 12, None)
+                   for option in step["options"]]
+        for field, value, words, sentences in fields:
+            if words is not None and len(value.split()) > words:
+                raise Usage("decision %s %s exceeds %d words" % (sid, field, words))
+            if sentences is not None:
+                parts = re.split(r"[.!?]+[\"')\]]*(?:\s+|$)", value)
+                if sum(bool(part.strip()) for part in parts) > sentences:
+                    raise Usage("decision %s %s exceeds %d sentences" % (sid, field, sentences))
+
+
 def step_numbers(state, previous):
     if not isinstance(previous, dict):
         raise Usage("number snapshot must be an object")
@@ -1017,6 +1036,8 @@ def main():
             convert_jury(state, args)
             return 0
         validate(state, render=args.action == "render")
+        if args.action == "render":
+            validate_short_decisions(state)
         if args.action == "read":
             print(read_responses(state, Path(args.dbdir)), end="")
         else:

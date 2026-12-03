@@ -73,7 +73,7 @@ python3 -B <this directory>/scripts/jury-question.py cap QUESTION --policy vote-
 python3 -B <this directory>/scripts/jury-question.py verify --capped QUESTION CAPPED.json
 ```
 
-Each `--read` pairs a read's saved question copy with its CHECK.json; the third copy is the current QUESTION, byte for byte. Dispatch the panel on the current question only after `verify --capped` exits 0; it prints that framing did not pass. Exit 1 or 2 has the meanings above and leaves the panel undispatched. Use CAPPED.json wherever the run's CHECK.json goes. The verdict below then applies as usual, the run stays marked for review because framing did not pass, and the card's Context quotes all three readers' objections.
+Each `--read` pairs a read's saved question copy with its CHECK.json; the third copy is the current QUESTION, byte for byte. Dispatch the panel on the current question only after `verify --capped` exits 0; it prints that framing did not pass. Exit 1 or 2 has the meanings above and leaves the panel undispatched. Use CAPPED.json wherever the run's CHECK.json goes. The verdict below then applies as usual, the run stays marked for review because framing did not pass, and the card's Full replies disclosure quotes all three readers' objections.
 
 ## Dispatch and collect
 
@@ -106,10 +106,14 @@ The session applies the panel result without casting a vote. Each question goes 
 
 Send cards with multiple decisions through handback-tracker's jury converter, with one step per source label. Keep source labels unchanged and use distinct tracker step ids when combining runs. Put every PICK and REASON pair before any argument.
 
+Use writing-for-humans and handback-tracker's field-only i-have-adhd pass for the title, context, recommendation, and option labels.
+Follow handback-tracker's short form.
+Keep the exact sent question in its own evidence field.
+
 Report each decision as a self-contained card for ruling or later review, in this order:
 
 1. **Heading**: the decision in one line. When one message walks through several decisions, number them: "Decision 5 of 12: ...".
-2. **Context**: one paragraph a reader with no memory of the session can follow: what the thing is, what changed, and which constraint forces the choice. Take it from the question file, define every name on first use, and link every pull request and issue the card names, using a full URL or a Markdown link whose label says what it is. On a capped run, end it by saying framing did not pass after three reads and quoting all three readers' objections, each reader's leaning line word for word.
+2. **Context**: the concrete event that went wrong, the choice, and what happens if the user does nothing. Take it from the question file, define names on first use, and link every named pull request and issue with a descriptive label. On a capped run, say framing did not pass after three reads; put all three readers' objections, each leaning line word for word, in the Full replies disclosure.
 3. **Question**: the exact sent question text, on every card, after Context and before Options.
 4. **Options**: the lettered options, one line each, with their endorsers beside them. Follow handback-tracker for support recovery, conditional marks, recommendation labels and distinct endorsement formatting. A juror's "new" pick joins the list under the next letter, marked with the juror who proposed it. Show any recommendation text beyond the option letter once below the options.
 5. **Jury**: one line per juror, in alphabetical order: its name, then its PICK and REASON lines copied word for word. Every juror keeps its line: a reply with no PICK line reads "no pick line", a truncated reply "truncated", a failed command "no reply, exit <code>" followed by the command and the last line of its error output. Then at most one agreement line, for a point every juror who replied makes in its own text, with the count: "All four keep the uninstall cleanup, so D is out."

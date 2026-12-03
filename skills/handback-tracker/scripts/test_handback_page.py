@@ -45,6 +45,102 @@ class OptionLines(HTMLParser):
             self.parts.append(data)
 
 
+class ShortDecisionsTest(unittest.TestCase):
+    def render(self, updates, markdown=False):
+        step = {
+            "id": "release-choice", "num": 7, "kind": "decision", "status": "open",
+            "title": "Start the ready work?", "context": "The release is waiting. Start ready work or wait? Waiting keeps that work idle.",
+            "recommendation": "Start ready work. Waiting delays it.",
+            "options": [{"id": "A", "label": "Start ready work"}],
+        }
+        step.update(updates)
+        state = {"title": "Release tracker", "goal": "Finish release", "now": "Choose next work",
+                 "updated": "2026-12-03", "steps": [step], "after": [], "sessions": [],
+                 "done": [], "side_notes": []}
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            source = Path(directory) / "state.json"
+            output = Path(directory) / ("page.md" if markdown else "page.html")
+            source.write_text(json.dumps(state))
+            command = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+            if markdown:
+                command.append("--md")
+            result = subprocess.run(command, capture_output=True, text=True)
+            return result, output.read_text() if output.exists() else ""
+
+    def test_render_rejects_each_overlong_open_decision_field(self):
+        cases = [
+            ({"title": "word " * 16}, "title"),
+            ({"context": "word " * 61}, "context"),
+            ({"context": "One. Two! Three? Four."}, "context"),
+            ({"recommendation": "One. Two! Three?"}, "recommendation"),
+            ({"options": [{"id": "A", "label": "word " * 13}]}, "options.A.label"),
+            ({"options": [{"id": "A", "label": "word " * 13, "proposed": True}]}, "options.A.label"),
+        ]
+        for markdown in (False, True):
+            for updates, field in cases:
+                with self.subTest(markdown=markdown, field=field, updates=updates):
+                    result, output = self.render(updates, markdown)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("release-choice", result.stderr)
+                    self.assertIn(field, result.stderr)
+                    self.assertEqual(output, "")
+
+    def test_conversion_keeps_long_proposal_editable_with_its_vote(self):
+        proposal = "Start the two smallest fixes now and hold the third until the release approval lands"
+        state = {"title": "Release tracker", "goal": "Finish release", "now": "Review choices",
+                 "updated": "2026-12-03", "after": [], "sessions": [], "done": [], "side_notes": [],
+                 "steps": [{"id": "choice", "num": 1, "kind": "decision", "status": "open",
+                            "title": "Start ready work?", "recommendation": "Start ready work.",
+                            "options": [{"id": "A", "label": "Start ready work"}],
+                            "jury": {"lines": [{"juror": "blue", "model": "reviewer"}]}}]}
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            work = Path(directory)
+            source, converted = work / "scaffold.json", work / "converted.json"
+            question, reply = work / "question.txt", work / "reply.txt"
+            source.write_text(json.dumps(state))
+            question.write_text("Should ready work start while the release waits?")
+            reply.write_text("PICK choice: new: " + proposal + "\nREASON choice: Keep work moving.\nEND\n")
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "jury", str(source),
+                                     "--question", str(question), "--sentinel", "END",
+                                     "--reply", "blue=" + str(reply), "-o", str(converted)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            state = json.loads(converted.read_text())
+            step = state["steps"][0]
+            self.assertEqual(step["options"][1]["label"], proposal)
+            self.assertEqual(step["jury"]["support"][0]["option"], "B")
+            step["options"][1]["label"] = "Start two fixes and hold the third"
+            converted.write_text(json.dumps(state))
+            for markdown in (False, True):
+                output = work / ("page.md" if markdown else "page.html")
+                command = [sys.executable, "-B", str(SCRIPT), "render", str(converted), "-o", str(output)]
+                if markdown:
+                    command.append("--md")
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                page = output.read_text()
+                self.assertIn("Start two fixes and hold the third", page)
+                self.assertIn("Proposed by: Blue", page)
+                self.assertIn("PICK choice: new: " + proposal, page)
+
+    def test_limits_allow_boundaries_and_keep_source_evidence(self):
+        exact_question = "Question sentence. " * 80
+        boundary = {"title": "word " * 15,
+                    "context": " ".join(["word"] * 58) + ". Next? Last!",
+                    "options": [{"id": "A", "label": "word " * 12}],
+                    "question": exact_question}
+        long_done = {"status": "done", "answer": "Confirmed A", "title": "word " * 16,
+                     "context": "Sentence. " * 61, "recommendation": "Sentence. " * 3,
+                     "options": [{"id": "A", "label": "word " * 13}]}
+        for markdown in (False, True):
+            for updates in (boundary, long_done, {"context": "See https://example.org/release. Choose A? Waiting leaves work idle."}):
+                with self.subTest(markdown=markdown, updates=updates):
+                    result, output = self.render(updates, markdown)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if updates is boundary:
+                        self.assertIn(exact_question, output)
+
+
 class FinishedCardsTest(unittest.TestCase):
     def test_open_actions_appear_first_in_number_order(self):
         decision = {
