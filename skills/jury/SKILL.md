@@ -112,7 +112,7 @@ Keep the exact sent question in its own evidence field.
 
 Report each decision as a self-contained card for ruling or later review, in this order:
 
-1. **Heading**: the decision in one line. When one message walks through several decisions, number them: "Decision 5 of 12: ...".
+1. **Heading**: the decision in one line, written for a reader with no project context: name the objects and the choice in the reader's own words, never the question's working terms. It is authored prose, so it goes through writing-for-humans; the exact question appears only under Question. When one message walks through several decisions, number them: "Decision 5 of 12: ...".
 2. **Context**: the concrete event that went wrong, the choice, and what happens if the user does nothing. Take it from the question file, define names on first use, and link every named pull request and issue with a descriptive label. On a capped run, say framing did not pass after three reads; put all three readers' objections, each leaning line word for word, in the Full replies disclosure.
 3. **Question**: the exact sent question text, on every card, after Context and before Options.
 4. **Options**: the lettered options, one line each, with their endorsers beside them. Follow handback-tracker for support recovery, conditional marks, recommendation labels and distinct endorsement formatting. A juror's "new" pick joins the list under the next letter, marked with the juror who proposed it. Show any recommendation text beyond the option letter once below the options.
