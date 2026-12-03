@@ -42,7 +42,8 @@ LINK = re.compile(
     r"\[(?P<label>[^\]\n]*)\]\((?P<target>(?:[^\s<>()]|\([^\s<>()]*\))+)\)"
     r"|<(?P<autolink>https?://[^\s<>]+)>"
     r"|(?P<url>https?://[^\s<>\"'\x60]+)"
-    r"|(?<![\w./#&=?%+-])(?:(?P<repo>" + REPO + r"))?#(?P<number>[0-9]+)(?![\w])")
+    r"|(?<![\w./#&=?%+-])(?:(?i:PR|pull[ \t]+request|issue)[ \t]+#?"
+    r"|(?:(?P<repo>" + REPO + r"))?#)(?P<number>[0-9]+)(?![\w])")
 
 
 class Usage(Exception):

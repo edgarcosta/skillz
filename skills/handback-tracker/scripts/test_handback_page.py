@@ -515,6 +515,63 @@ class FinishedCardsTest(unittest.TestCase):
             return output.read_text(encoding="utf-8")
 
 
+class NamedReferencesTest(unittest.TestCase):
+    def test_named_references_follow_the_state_repository(self):
+        references = [
+            ("PR 4440", "4440"), ("pull request 4441", "4441"), ("issue 929", "929"),
+            ("pr #4442", "4442"), ("PuLl ReQuEsT #4443", "4443"), ("ISSUE #4336", "4336"),
+            ("issue 4337", "4337"), ("PR 4444", "4444"),
+        ]
+        state = {
+            "title": references[0][0], "goal": references[1][0], "now": references[2][0],
+            "updated": "2026-12-03", "steps": [
+                {"id": "publish", "num": 1, "kind": "command", "status": "open",
+                 "title": references[3][0], "where": references[4][0], "why": references[5][0],
+                 "success": references[6][0], "command": "echo 'PR 9001'"},
+                {"id": "review", "num": 2, "kind": "decision", "status": "open",
+                 "title": "Review the fix", "context": references[7][0],
+                 "recommendation": "Use A", "options": [{"id": "A", "label": "Accept"}]},
+            ], "after": [], "sessions": [], "done": [], "side_notes": [],
+        }
+        state["goal"] += (" [PR 80](https://example.com/review)"
+                          " https://example.com/issue/81 Other/repo#82 #83 reissue 84")
+        for repo in ("Magma-Maths/core", None):
+            if repo:
+                state["repo"] = repo
+            else:
+                state.pop("repo", None)
+            for markdown in (False, True):
+                with self.subTest(repo=repo, markdown=markdown):
+                    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+                        source = Path(directory) / "state.json"
+                        output = Path(directory) / ("page.md" if markdown else "page.html")
+                        source.write_text(json.dumps(state), encoding="utf-8")
+                        command = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
+                        if markdown:
+                            command.append("--md")
+                        result = subprocess.run(command, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        content = output.read_text(encoding="utf-8")
+                    for label, number in references + [("#83", "83")]:
+                        url = "https://github.com/Magma-Maths/core/issues/" + number
+                        link = ("[%s](%s)" % (label, url) if markdown else
+                                '<a href="%s">%s</a>' % (url, label))
+                        if repo:
+                            self.assertIn(link, content)
+                        else:
+                            self.assertIn(label, content)
+                            self.assertNotIn(url, content)
+                    external = ("[PR 80](https://example.com/review)" if markdown else
+                                '<a href="https://example.com/review">PR 80</a>')
+                    self.assertIn(external, content)
+                    self.assertIn("https://example.com/issue/81", content)
+                    self.assertIn("https://github.com/Other/repo/issues/82", content)
+                    self.assertIn("reissue 84", content)
+                    for number in ("80", "81", "82", "84", "9001"):
+                        self.assertNotIn("https://github.com/Magma-Maths/core/issues/" + number, content)
+                    self.assertIn("echo 'PR 9001'" if markdown else "echo &#x27;PR 9001&#x27;", content)
+
+
 class PreviewsTest(unittest.TestCase):
     BODY = "Fixes **one** bug.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n"
 
