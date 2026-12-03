@@ -61,7 +61,15 @@ label, `tier:cheap`, `tier:mid` or `tier:top`, whose reason opens its descriptio
 When the reason contradicts section 1's tier rule, correct the label and note why.
 For every dependency edge, record on the child what it consumes: prerequisite files,
 an interface, build pieces, or a ruling. Remove edges justified only by plan order.
-Use `bd ready --parent <goal>` as the dispatch queue; never dispatch decision beads.
+Orchestrator state goes in the parent bead's notes, never a new bead.
+Label owner actions `owner-action`, work the user parked `parked`, and any existing orchestrator-state bead `orch-state`.
+With `ORCH_RUN_DIR` set, start orchestration by running `python3 -B scripts/runs.py mark <harness-session-id> <goal>` from the bd repo, using this skill's absolute script path.
+It records the goal, repo, and run directory in `~/.cache/bead-orchestration/<harness-session-id>.json` for the hooks; remove that marker when the session stops orchestrating.
+Run `python3 -B scripts/runs.py ready --parent <goal>` from the bd repo, using the same absolute script path and `ORCH_RUN_DIR`, as that goal's dispatch queue.
+Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through acceptance and review.
+After a worker finishes and before ending a turn, dispatch every bead it lists in the background.
+Exit 0 means no work, 1 means work listed, and 2 means an error to report; the command reads without starting a server or migrating a store.
+It excludes non-work types, the labels above, and live workers recorded in `ORCH_RUN_DIR`.
 Read [local.md](local.md), or section 7 when it does not exist; dispatch what the
 binding returns for the child's tier. Stop and report failed dispatches or exhausted
 picks; never route around them.
@@ -71,8 +79,8 @@ worktree. Stack it on its prerequisites' audited heads, or the goal branch when 
 include every prerequisite when there are several. Record the branch, worktree, starting
 revision, and prerequisite heads in the bead and brief. Dispatch starting-revision merges
 and integration of audited heads into the goal branch before section 5 to one-shot
-`tier:mid` workers; send ambiguous conflicts to section 4. Dispatch all ready work children
-concurrently within worker capacity, and refresh readiness after each completion.
+`tier:mid` workers; send ambiguous conflicts to section 4. Dispatch ready work children
+concurrently within worker capacity.
 
 Use the binding's one-line dispatch helper when available:
 `scripts/dispatch.sh [--yolo] <bead> <effort> [extra]`. Here effort names a picker lane;
@@ -90,7 +98,7 @@ End the orchestrator turn after dispatch; read the result when the worker return
 
 The helper supplies the standard prompt. Without the binding, put the same contract in the native brief:
 read the child and goal, do only this child, append evidence for every done-condition clause,
-commit on the named child branch, and leave the bead open. State the scope positively:
+and commit on the named child branch. State the scope positively:
 "Write the files this bead names and its notes; change nothing else."
 When the bead, goal, code, and repo conventions leave more than one defensible answer,
 record options and end with `DECISION: <the question in one sentence>`.
