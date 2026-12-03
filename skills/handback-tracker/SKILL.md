@@ -92,7 +92,9 @@ The JSON fields are:
   `{"title", "path"}` with absolute paths; the page renders each file above the command.
   The command posts straight from that file, so the preview is where the user reads the text.
 - Open decision: `recommendation`, with the alternative in one sentence;
-  `options` as objects with `id` and `label`; `replies` maps note ids to your answers.
+  the renderer uses its prefix (`Panel majority:`, `Mine (no vote):`, or neither) to label the recommended option.
+  It shows text beyond the option letter once below the options.
+  `options` as objects with `id` and plain `label`; `replies` maps note ids to your answers.
   Optional `context` explains the choice without chat context.
   Optional `notes` maps the same ids to the user's note text for quotations in both formats.
   Optional `question` keeps the exact source text on the card, after Context and before Options.
@@ -116,7 +118,8 @@ The JSON fields are:
   An absent `label` uses the decision's id; render also accepts bare prefixes
   on such a decision, as older states have them.
   Converter diagnostics use optional `status`; render rejects roster-only lines.
-  Backing is derived from complete evidence pairs and the decision's current options.
+  The converter derives backing from complete evidence pairs and the decision's current options.
+  The renderer adds visually distinct endorsements, conditional marks, and recommendation labels beside options.
   Options added from proposals carry `proposed: true`; proposer names are derived too.
   Conversion writes derived `support` entries with `juror`, resolved `option` or null,
   `conditional` and `outcome`, using the same interpretation as rendering.
@@ -130,15 +133,7 @@ The JSON fields are:
 - `sessions`: objects with `session`, `owns`, `state`; shown when there is more than one.
   `done` and `side_notes`: text lists.
 
-Put endorsements beside each option, separated from its label by " -- ".
-Use jurors from derived `support`; recover missing or unmatched entries from complete PICK/REASON
-pairs through the converter's interpretation. Use that interpretation for conditional marks too.
-Mark conditional picks "if ...", with their conditions on hover or in a suffix.
-Use "panel majority" when the recommendation starts with "Panel majority:".
-Use "Mine" only when it starts with the session's own "Mine (no vote):"; otherwise use "recommended".
-Unendorsed options have no marker. Make endorsements visually distinct in both formats.
-Show any recommendation text beyond the option letter once below the options, then the full juror
-PICK/REASON lines as evidence. Keep one decision step per label.
+Keep one decision step per source label.
 
 Run these for the command contract and argument help:
 
@@ -233,7 +228,9 @@ A chat message starts the readback even when it concerns something else; there i
    tracker, source state and responses. Render again and republish with the saved `url`;
    never merge the HTML.
    After the first publish, save its URL in state and record the URL and absolute state path
-   once on the bead with `bd update BEAD --append-notes "Handback: URL; state: ABSOLUTE_PATH"`.
+   on the bead as `Handback: URL; state: ABSOLUTE_PATH`.
+   Use `bd update BEAD --notes "CURRENT_STATE"` to replace notes with current state,
+   retaining all active task and review pointers. Retain a rejected notes update in excluded scratch.
    For a review page, use `Decision review:` and preserve the task's `Handback:` pointer.
    With no goal, give `Handback: URL; state: ABSOLUTE_PATH` for a task or
    `Decision review: URL; state: ABSOLUTE_PATH` for a review in chat.
@@ -311,8 +308,8 @@ In step 2, render the same state as Markdown:
 python3 -B <this directory>/scripts/handback-page.py render --md STATE.json -o PAGE.md
 ```
 
-In place of step 3, record the absolute Markdown and state paths once, when first written, with
-`bd update BEAD --append-notes "Handback: ABSOLUTE_MD_PATH; state: ABSOLUTE_STATE_PATH"`.
+In place of step 3, record the absolute Markdown and state paths when first written as
+`Handback: ABSOLUTE_MD_PATH; state: ABSOLUTE_STATE_PATH` in current-state notes, using step 3's replacement recipe.
 For a review, use `Decision review:` and preserve the task's `Handback:` pointer.
 With no goal, give both absolute paths in chat under the task or review label above.
 Link the Markdown file by its absolute path. Chat replaces the three lists in step 4: at the start of each user turn, read the latest chat responses
