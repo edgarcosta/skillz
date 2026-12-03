@@ -68,8 +68,9 @@ obvious, and remove tangents. Context states the concrete event that went wrong,
 and what happens if the user does nothing. Render enforces the short form: title at most 15 words;
 context at most 3 sentences and 60 words; recommendation at most 2 sentences; option labels at most
 12 words. Keep the exact jury question in `question`, shown as closed evidence in HTML.
-For each command, Where names the machine and shell. Why explains its effect and whether it changes
-anything. Success says what proves
+For each command, Where names the machine and shell. Why explains the command's effect and whether it changes anything,
+and describes its targets in words. Link existing remote targets, give absolute paths for local work and drafts,
+and identify objects the command will create. Success says what proves
 it worked and who checks. Follow the Handbacks rules in your global instructions for runnable
 commands and readable `tee` logs. Keep secret values off the hosted page.
 
