@@ -148,7 +148,26 @@ def results(beads):
 
 
 def running_workers(directory):
-    beads = []
+    beads = {}
+
+    def record(stem, evidence):
+        beads.setdefault(stem, set()).add(evidence)
+
+    processes = subprocess.check_output(['ps', '-axww', '-o', 'pid=,args='], text=True, timeout=2)
+    for line in processes.splitlines():
+        match = re.search(r'(?:^|[/\s])dispatch\.sh\s+([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\s|$)', line)
+        if match:
+            record(match[1], 'process:' + line.split()[0])
+
+    latest = {}
+    for path in directory.glob('*.log'):
+        bead = re.sub(r'-r[0-9]+$', '', path.stem)
+        if bead not in latest or path.stat().st_mtime_ns > latest[bead].stat().st_mtime_ns:
+            latest[bead] = path
+    for path in latest.values():
+        if not path.with_suffix('.pid').exists() and not path.with_suffix('.exit').exists():
+            record(path.stem, 'log:' + path.name)
+
     for path in directory.glob('*.pid'):
         if path.with_suffix('.exit').exists():
             continue
@@ -161,8 +180,38 @@ def running_workers(directory):
             continue
         except PermissionError:
             pass
-        beads.append(path.stem)
+        record(path.stem, 'pid:' + str(pid))
     return beads
+
+
+def worker_evidence(workers, bead):
+    return {item for stem, evidence in workers.items()
+            if stem == bead or re.sub(r'-r[0-9]+$', '', stem) == bead for item in evidence}
+
+
+def hold_path(root, directory, goal):
+    key = hashlib.sha256(json.dumps([str(root), goal]).encode()).hexdigest()
+    return directory / f'triage-hold-{key}.json'
+
+
+def hold(root, directory, goal, bead):
+    evidence = worker_evidence(running_workers(directory), bead)
+    if not evidence:
+        raise ValueError('triage hold needs a running worker')
+    directory.mkdir(parents=True, exist_ok=True)
+    hold_path(root, directory, goal).write_text(json.dumps({'by': bead, 'evidence': sorted(evidence)}) + '\n')
+    return 0
+
+
+def held(root, directory, goal):
+    path = hold_path(root, directory, goal)
+    if not path.exists():
+        return False
+    config = json.loads(path.read_text())
+    if set(config['evidence']) & worker_evidence(running_workers(directory), config['by']):
+        return True
+    path.unlink(missing_ok=True)
+    return False
 
 
 def ready_cache_path(root, directory, parent):
@@ -240,7 +289,11 @@ def ready_work(root, directory, parent=None, deadline=120):
            and not {'owner-action', 'parked', 'orch-state'}.intersection(bead.get('labels') or [])
            and bead['id'] not in active]
     cache_ready(root, directory, parent, ids)
-    return ids, len(workers)
+    queue = {bead['id'] for bead in ready}
+    counted = {re.sub(r'-r[0-9]+$', '', stem) for stem, evidence in workers.items()
+               if stem in queue or re.sub(r'-r[0-9]+$', '', stem) in queue
+               or any(not item.startswith('process:') for item in evidence)}
+    return ids, len(counted)
 
 
 def marker(session):
@@ -264,6 +317,8 @@ def orchestration_hook(mode):
     config = json.loads(path.read_text())
     root, directory, goal = Path(config['root']), Path(config['run_dir']), config['goal']
     try:
+        if mode == 'stop' and held(root, directory, goal):
+            return 0
         ids, workers = ready_work(root, directory, goal, deadline=15)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         detail = ' '.join(str(error).splitlines())
@@ -304,6 +359,9 @@ def main():
     mark = sub.add_parser('mark', help='mark the owning orchestrator session in the current bd repo')
     mark.add_argument('session', type=identifier)
     mark.add_argument('goal', type=identifier)
+    triage = sub.add_parser('hold', help='allow Stop during goal triage until the current worker run ends')
+    triage.add_argument('goal', type=identifier)
+    triage.add_argument('--by', required=True, type=identifier, help='running bead doing the triage')
     sub.add_parser('stop', help='Claude Code Stop hook; 15s read budget, allow stop on errors with a system message and cached count and age')
     sub.add_parser('compact', help='Claude Code compact hook; 15s read budget, report errors with cached count and age on stdout')
     internal = sub.add_parser('_run')
@@ -315,6 +373,8 @@ def main():
         if args.action == 'result':
             return results(args.beads)
         directory = Path(os.environ.get('ORCH_RUN_DIR', Path.cwd() / 'docs/superpowers/bead-runs')).resolve()
+        if args.action == 'hold':
+            return hold(Path.cwd(), directory, args.goal, args.by)
         if args.action == 'ready':
             ids, _ = ready_work(Path.cwd(), directory, args.parent, args.deadline)
             if ids:
