@@ -7,6 +7,7 @@ This checks command formatting, not shell syntax or command safety.
 """
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shlex
@@ -15,7 +16,7 @@ import sys
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})([^\r\n]*)$")
 SHELLS = {"bash", "sh", "shell", "zsh", "ksh"}
-TOKEN = re.compile(r'''(?:[^\s'"\\;&|{}()<>]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|&&|\|[|&]|[;&|{}()<>]''')
+TOKEN = re.compile(r'''(?:[^\s'"\\;&|{}()<>]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|\{[A-Za-z_][A-Za-z_0-9]*\}(?=[<>])|&&|\|[|&]|[;&|{}()<>]''')
 
 
 def shell_blocks(source):
@@ -105,7 +106,7 @@ def check_line(line, final):
         hits.append((function.start() + 1, "shell-function"))
     tokens = list(TOKEN.finditer(line))
     command = True
-    for index, token in enumerate(tokens):
+    for token in tokens:
         raw = token[0]
         if raw.startswith("#") and (token.start() == 0 or line[token.start() - 1].isspace()):
             break
@@ -116,25 +117,133 @@ def check_line(line, final):
         command = raw in ("&&", ";", "|", "||", "|&", "{", "}")
         if raw in ("|", "||", "|&") and not logged_pipe(line):
             hits.extend((token.start() + offset + 1, "pipe") for offset in range(raw.count("|")))
-        if raw in ("-F", "--body-file"):
-            path = tokens[index + 1] if index + 1 < len(tokens) else token
-            body = path[0]
-            if raw == "-F" and any(a[0] == "gh" and b[0] == "api" for a, b in zip(tokens, tokens[1:])):
-                field = shlex.split(body)
-                if len(field) == 1 and "=" in field[0]:
-                    value = field[0].split("=", 1)[1]
-                    if not value.startswith("@"):
-                        continue
-                    body = shlex.quote(value[1:])
-            if path is token or not absolute(body, tilde=True):
-                hits.append((path.start() + 1, "body-file-absolute"))
-        elif raw.startswith("--body-file="):
-            path = raw[len("--body-file="):]
-            if not absolute(path):
-                hits.append((token.start() + len("--body-file=") + 1, "body-file-absolute"))
     if transfers(tokens) and "github.com" in line:
         hits.append((line.index("github.com") + 1, "named-remote"))
     return sorted(hits)
+
+
+BODY_FLAGS = (("-F", "--body-file", "--input"), ("-b", "--body"))
+POSTING_COMMANDS = {("pr", action): BODY_FLAGS for action in ("create", "edit", "comment", "review")} | {
+    ("issue", action): BODY_FLAGS for action in ("create", "edit", "comment")}
+POSTING_COMMANDS[("api",)] = (("--input",), ())
+POSTING_COMMANDS[("release", "create")] = (BODY_FLAGS[0] + ("--notes-file",), BODY_FLAGS[1] + ("-n", "--notes"))
+SEPARATORS = {"&&", "||", ";", "|", "|&", "{", "}", "(", ")", "&"}
+
+
+def shell_commands(block):
+    words = []
+    for number, line in block:
+        for token in TOKEN.finditer(line):
+            raw = token[0]
+            if raw.startswith("#") and (token.start() == 0 or line[token.start() - 1].isspace()):
+                break
+            if raw in SEPARATORS:
+                yield words, raw
+                words = []
+            else:
+                words.append((raw, number, token.start() + 1))
+        if words:
+            yield words, "\n"
+            words = []
+
+
+def posting_arguments(words):
+    values = [shlex.split(word[0])[0] for word in words]
+    name = ("api",) if values[:2] == ["gh", "api"] else tuple(values[1:3])
+    posting = values[0] == "gh" and name in POSTING_COMMANDS
+    files, inline = POSTING_COMMANDS[name] if posting else (("-F", "--body-file"), ())
+    index = 1
+    while index < len(words):
+        raw, number, column = words[index]
+        word = values[index]
+        flag, equal, value = word.partition("=")
+        if posting and word.startswith(("-F", "-b", "-n", "-f")):
+            flag, value = word[:2], word[2:].removeprefix("=")
+        if flag not in files + inline + (("-f", "--raw-field", "-F", "--field") if posting and name == ("api",) else ()):
+            index += 1
+            continue
+        attached = bool(equal or value)
+        path_raw = raw[len(flag):].removeprefix("=") if attached else ""
+        if attached:
+            column += len(raw) - len(path_raw)
+            if path_raw.startswith("~/"):
+                path_raw = shlex.quote(path_raw)
+        if (not attached or (not value and words[index + 1:index + 2] and words[index + 1][0] in ("<", ">"))) and index + 1 < len(words):
+            index += 1
+            value = values[index]
+            path_raw, number, column = words[index]
+        if posting and flag in inline:
+            yield number, column, "", False, "inline body"
+        elif posting and name == ("api",) and flag in ("-f", "--raw-field", "-F", "--field"):
+            key, separator, field = value.partition("=")
+            if separator and key == "body" and (flag in ("-f", "--raw-field") or not field.startswith("@")):
+                yield number, column, "", False, "inline body"
+            elif flag in ("-F", "--field") and separator and field.startswith("@"):
+                yield number, column, field[1:], True, shlex.quote(field[1:])
+        elif flag in files:
+            yield number, column, value, posting, path_raw
+        index += 1
+
+
+def posting_files(block):
+    paths, hits, inline = [], [], []
+    directory = None
+    ambiguous = False
+    unsupported = False
+    for words, separator in shell_commands(block):
+        if separator in ("(", ")", "||", "|", "|&", "&"):
+            ambiguous = unsupported = True
+        if not words:
+            continue
+        try:
+            values = [shlex.split(word[0])[0] for word in words]
+        except (ValueError, IndexError):
+            ambiguous = True
+            continue
+        command = values[0]
+        if command in ("if", "then", "else", "elif", "fi", "for", "while", "until", "case", "esac", "do", "done"):
+            ambiguous = unsupported = True
+        if command == "cd":
+            if len(words) == 2 and separator == "&&" and absolute(words[1][0]) and not re.search(r"[$`\\]", words[1][0]):
+                directory = os.path.realpath(os.path.normpath(values[1]))
+                ambiguous = unsupported
+            else:
+                ambiguous = unsupported = True
+        elif command in ("pushd", "popd", "eval", "source", ".", "command", "builtin", "env") or (
+                "=" in command and any(v in ("cd", "pushd", "popd") for v in values[1:])):
+            ambiguous = unsupported = True
+        executable = 1 if command in ("command", "builtin") else 0
+        if values[executable:executable + 1] == ["exec"] and any(word[0] in ("<", ">") for word in words):
+            hits.append((words[executable][1], words[executable][2], "exec-redirection"))
+        for number, column, path, preview, raw in posting_arguments(words):
+            if raw == "inline body":
+                inline.append((number, column))
+                continue
+            if path in ("-", "<", ">") or path.startswith(("/dev/", "/proc/", "<(", ">(")):
+                hits.append((number, column, "posting-file-path"))
+                continue
+            if ambiguous and not absolute(raw, tilde=True):
+                hits.append((number, column, "posting-shell-state"))
+                continue
+            if not path or (not absolute(raw, tilde=True) and (directory is None or path.startswith(("~", "$")))):
+                hits.append((number, column, "body-file-absolute"))
+                continue
+            resolved = os.path.realpath(os.path.join(directory or "/", os.path.expanduser(path) if raw.startswith("~/") else path))
+            if any(resolved == root or resolved.startswith(root + "/") for root in ("/dev", "/proc")):
+                hits.append((number, column, "posting-file-path"))
+                continue
+            paths.append((number, column, resolved, preview))
+        if directory is not None and separator != "&&":
+            ambiguous = True
+    return paths, hits, inline
+
+
+def check_block(block):
+    nonblank = [number for number, line in block if line.strip()]
+    hits = [(number, column, rule) for number, line in block
+            for column, rule in check_line(line, not nonblank or number == nonblank[-1])]
+    hits.extend(posting_files(block)[1])
+    return sorted(set(hits))
 
 
 def main():
@@ -148,11 +257,9 @@ def main():
         return 2
     found = False
     for block in shell_blocks(source):
-        nonblank = [number for number, line in block if line.strip()]
-        for number, line in block:
-            for column, rule in check_line(line, not nonblank or number == nonblank[-1]):
-                print("%d:%d %s" % (number, column, rule))
-                found = True
+        for number, column, rule in check_block(block):
+            print("%d:%d %s" % (number, column, rule))
+            found = True
     return int(found)
 
 

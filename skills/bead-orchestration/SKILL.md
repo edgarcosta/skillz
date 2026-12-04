@@ -68,8 +68,9 @@ It records the goal, repo, and run directory in `~/.cache/bead-orchestration/<ha
 Run `python3 -B scripts/runs.py ready --parent <goal>` from the bd repo, using the same absolute script path and `ORCH_RUN_DIR`, as that goal's dispatch queue.
 Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through acceptance and review.
 After a worker finishes and before ending a turn, dispatch every bead it lists in the background.
-Exit 0 means no work, 1 means work listed, and 2 means an error to report; the command reads without starting a server or migrating a store.
+For `ready`, exit 0 means idle (no work to dispatch), exit 1 means dispatch the listed work, and exit 2 means report an error; `ready` reads without starting a server or migrating a store.
 It excludes non-work types, the labels above, and live workers recorded in `ORCH_RUN_DIR`.
+Dispatch authorized builds even when their handbacks are held for release.
 Read [local.md](local.md), or section 7 when it does not exist; dispatch what the
 binding returns for the child's tier. Stop and report failed dispatches or exhausted
 picks; never route around them.

@@ -665,17 +665,22 @@ class PostingPreviewsTest(unittest.TestCase):
     API_RAW_FIELDS = ('-f "FIELD"', '-f"FIELD"', '-f="FIELD"', '--raw-field "FIELD"', '--raw-field="FIELD"')
     API_FIELDS = ('-F "FIELD"', '-F"FIELD"', '-F="FIELD"', '--field "FIELD"', '--field="FIELD"')
 
-    def render(self, command, markdown, preview="matching"):
+    def render(self, command, markdown, preview="matching", linked=False):
         with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
             work = Path(directory)
             body = work / "body draft.md"
+            if linked:
+                target = work / "physical" / "child"
+                target.mkdir(parents=True)
+                (work / "alias").symlink_to(target, target_is_directory=True)
+                body = target.parent / body.name
             other = work / "other.md"
             body.write_text("The proposed body.\n", encoding="utf-8")
             other.write_text("An unrelated draft.\n", encoding="utf-8")
             step = {"id": "post", "num": 1, "kind": "command", "status": "open",
                     "title": "Post the draft", "where": "Local shell", "why": "Publish the change",
                     "success": "The draft is posted",
-                    "command": command.replace("BODY", str(body)).replace("RELATIVE", str(body.relative_to(Path.home())))}
+                    "command": command.replace("DIRECTORY", str(work)).replace("BODY", str(body)).replace("RELATIVE", str(body.relative_to(Path.home())))}
             if preview != "missing":
                 step["previews"] = [{"title": "Draft", "path": str(body if preview == "matching" else other)}]
             state = {"title": "Release tracker", "goal": "Finish release", "now": "Review steps",
@@ -686,6 +691,53 @@ class PostingPreviewsTest(unittest.TestCase):
             args = [sys.executable, "-B", str(SCRIPT), "render", str(source), "-o", str(output)]
             result = subprocess.run(args + (["--md"] if markdown else []), capture_output=True, text=True)
             return result, output.read_text() if output.exists() else ""
+
+    def test_relative_posting_paths_match_the_resolved_preview(self):
+        commands = ["cd /unused &&\ncd DIRECTORY &&\ngh pr create -F 'body draft.md'",
+                    "cd / &&\ngit push origin fix/x;\ncd DIRECTORY &&\ngh pr create -F 'body draft.md'",
+                    "cd DIRECTORY && gh pr edit --body-file='body draft.md'",
+                    "cd DIRECTORY && gh api repos/o/r/issues -F 'body=@body draft.md'",
+                    "cd DIRECTORY && gh release create v1 --notes-file 'body draft.md'"]
+        for command in commands:
+            for markdown in (False, True):
+                with self.subTest(command=command, markdown=markdown):
+                    result, page = self.render(command, markdown)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('The proposed body.', page)
+                    result, page = self.render(command, markdown, 'unrelated')
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('missing preview', result.stderr)
+                    self.assertIn('body draft.md', result.stderr)
+                    self.assertEqual(page, '')
+
+    def test_relative_parent_after_symlink_cd_matches_the_file_opened(self):
+        command = "cd DIRECTORY/alias && gh pr create -F '../body draft.md'"
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                result, page = self.render(command, markdown, linked=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('The proposed body.', page)
+                result, page = self.render(command, markdown, preview='unrelated', linked=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('missing preview', result.stderr)
+                self.assertEqual(page, '')
+
+    def test_absolute_posting_preview_survives_directory_state_changes(self):
+        command = "cd DIRECTORY &&\ngit push origin fix/x;\ngh pr create -F 'BODY'"
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                result, page = self.render(command, markdown)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('The proposed body.', page)
+
+    def test_ambiguous_directory_changes_cannot_select_a_preview(self):
+        for prefix in ('cd relative &&', '(cd DIRECTORY) &&', 'cd DIRECTORY;', 'pushd DIRECTORY &&'):
+            for markdown in (False, True):
+                with self.subTest(prefix=prefix, markdown=markdown):
+                    result, page = self.render(prefix + "\ngh pr create -F 'body draft.md'", markdown)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('posting-shell-state', result.stderr)
+                    self.assertEqual(page, '')
 
     def test_render_rejects_missing_or_unrelated_body_previews(self):
         commands = ['gh ' + command + ' ' + ('--input' if command == 'api' else

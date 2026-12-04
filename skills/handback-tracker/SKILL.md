@@ -38,6 +38,7 @@ The tracker owner still reads responses at the start of each user turn; see [Pub
 3. Run `python3 -B scripts/check-commands.py DRAFT.md` on every command block in the draft,
    including page commands. Put the blocks in fenced shell blocks for the checker.
    Correct every reported problem before returning the draft.
+   For an inline handback with a relative posting file, show its resolved absolute path outside the command block.
 4. Report what is done, what is still needed, and what could not be seen, with the checked
    commands. Hand over only what that report says is still needed, with one line naming
    what is already done. If no user action remains, give the result alone.

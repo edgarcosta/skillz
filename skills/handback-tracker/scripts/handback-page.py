@@ -1075,56 +1075,15 @@ def sibling_script(name):
     return runpy.run_path(str(Path(__file__).with_name(name)), run_name="handback_library")
 
 
-BODY_FLAGS = (("-F", "--body-file", "--input"), ("-b", "--body"))
-POSTING_COMMANDS = {("pr", action): BODY_FLAGS for action in ("create", "edit", "comment", "review")} | {
-    ("issue", action): BODY_FLAGS for action in ("create", "edit", "comment")}
-POSTING_COMMANDS[("api",)] = (("--input",), ())
-POSTING_COMMANDS[("release", "create")] = (BODY_FLAGS[0] + ("--notes-file",), BODY_FLAGS[1] + ("-n", "--notes"))
-
-
-def command_words(command, checker):
-    for line in command.splitlines():
-        words = []
-        for token in checker["TOKEN"].finditer(line):
-            raw = token[0]
-            if raw.startswith("#") and (token.start() == 0 or line[token.start() - 1].isspace()):
-                break
-            if raw in ("&&", "||", ";", "|", "|&", "{", "}", "(", ")"):
-                yield words
-                words = []
-            else:
-                words.extend(shlex.split(raw))
-        yield words
-
-
 def check_previews(step, checker):
-    previews = {preview["path"] for preview in step.get("previews", [])}
-    for words in command_words(step["command"], checker):
-        if not words or words[0] != "gh":
-            continue
-        name = ("api",) if words[1:2] == ["api"] else tuple(words[1:3])
-        files, inline = POSTING_COMMANDS.get(name, ((), ()))
-        for index, word in enumerate(words):
-            flag, equal, value = word.partition("=")
-            if word.startswith(("-F", "-b", "-n", "-f")):
-                flag, value = word[:2], word[2:]
-                value = value.removeprefix("=")
-            if flag in inline:
-                raise Usage("step %s inline body must use a previewed body file" % step["id"])
-            argument = value if equal or value else words[index + 1] if index + 1 < len(words) else ""
-            if name == ("api",) and flag in ("-f", "--raw-field", "-F", "--field"):
-                key, separator, field = argument.partition("=")
-                if separator and key == "body" and (flag in ("-f", "--raw-field") or not field.startswith("@")):
-                    raise Usage("step %s inline body must use a previewed body file" % step["id"])
-                if flag in ("-f", "--raw-field") or not separator or not field.startswith("@"):
-                    continue
-                path = field[1:]
-            elif flag in files:
-                path = argument
-            else:
-                continue
-            if os.path.expanduser(path) not in previews:
-                raise Usage("step %s missing preview for body file: %s" % (step["id"], path))
+    block = list(enumerate(step["command"].splitlines(), 1))
+    paths, _, inline = checker["posting_files"](block)
+    if inline:
+        raise Usage("step %s inline body must use a previewed body file" % step["id"])
+    previews = {os.path.realpath(preview["path"]) for preview in step.get("previews", [])}
+    for _, _, path, required in paths:
+        if required and path not in previews:
+            raise Usage("step %s missing preview for body file: %s" % (step["id"], path))
 
 
 def check_commands(state):
@@ -1132,13 +1091,10 @@ def check_commands(state):
     for step in state["steps"]:
         if step["kind"] != "command" or step["status"] != "open":
             continue
-        lines = step["command"].splitlines()
-        nonblank = [index for index, line in enumerate(lines) if line.strip()]
-        for index, line in enumerate(lines):
-            hits = checker["check_line"](line, not nonblank or index == nonblank[-1])
-            if hits:
-                column, rule = hits[0]
-                raise Usage("step %s command %d:%d %s" % (step["id"], index + 1, column, rule))
+        hits = checker["check_block"](list(enumerate(step["command"].splitlines(), 1)))
+        if hits:
+            number, column, rule = hits[0]
+            raise Usage("step %s command %d:%d %s" % (step["id"], number, column, rule))
         check_previews(step, checker)
 
 
