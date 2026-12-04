@@ -1,11 +1,15 @@
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
+import time
 
 
 def run_dir():
@@ -161,15 +165,65 @@ def running_workers(directory):
     return beads
 
 
-def ready_work(root, directory, parent=None):
+def ready_cache_path(root, directory, parent):
+    key = hashlib.sha256(json.dumps([str(root), parent]).encode()).hexdigest()
+    return directory / f'ready-cache-{key}.json'
+
+
+def ready_cache(root, directory, parent):
+    path = ready_cache_path(root, directory, parent)
+    try:
+        cached = json.loads(path.read_text())
+        if cached['root'] == str(root) and cached['parent'] == parent:
+            age = max(0, int(time.time() - cached['time']))
+            return f"; last successful ready: {len(cached['ids'])} beads, {age}s old (informational)"
+    except (ValueError, KeyError, TypeError, OSError, OverflowError):
+        pass
+    return ''
+
+
+def cache_ready(root, directory, parent, ids):
+    temporary = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.ready-cache-', delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(dict(root=str(root), parent=parent, ids=ids, time=time.time()), stream)
+        temporary.replace(ready_cache_path(root, directory, parent))
+    except OSError:
+        pass
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def ready_work(root, directory, parent=None, deadline=120):
+    end = time.monotonic() + deadline
     env = dict(os.environ, BEADS_DOLT_AUTO_START='false')
 
     def bd(*args):
-        result = subprocess.run(['bd', '--readonly', '--sandbox', *args, '--json'],
-                                cwd=root, env=env, capture_output=True, text=True, timeout=10)
-        if result.returncode:
-            raise ValueError((result.stderr or result.stdout).strip() or f'bd exited {result.returncode}')
-        return json.loads(result.stdout)
+        failure = 'no attempt completed'
+        for attempt in range(3):
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'bd {args[0]}: deadline exceeded; last error: {failure}')
+            try:
+                result = subprocess.run(['bd', '--readonly', '--sandbox', *args, '--json'],
+                                        cwd=root, env=env, capture_output=True, text=True, timeout=remaining)
+            except subprocess.TimeoutExpired as error:
+                if attempt == 0:
+                    failure = error
+            else:
+                if not result.returncode:
+                    return json.loads(result.stdout)
+                failure = ValueError((result.stderr or result.stdout).strip() or f'bd exited {result.returncode}')
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'bd {args[0]}: deadline exceeded; last error: {failure}')
+            if attempt == 2:
+                raise failure
+            delay = min(attempt + 1, remaining)
+            time.sleep(delay)
 
     # bd's read-only flag does not suppress its version-bump migration.
     # These two commands skip store initialization; refuse an upgrade before ready opens it.
@@ -185,11 +239,16 @@ def ready_work(root, directory, parent=None):
            and bead.get('issue_type') in ('task', 'bug', 'feature', 'chore')
            and not {'owner-action', 'parked', 'orch-state'}.intersection(bead.get('labels') or [])
            and bead['id'] not in active]
+    cache_ready(root, directory, parent, ids)
     return ids, len(workers)
 
 
 def marker(session):
     return Path.home() / '.cache/bead-orchestration' / (session + '.json')
+
+
+def hook_diagnostic(mode, line):
+    print(json.dumps({'systemMessage': line}) if mode == 'stop' else line)
 
 
 def orchestration_hook(mode):
@@ -203,7 +262,13 @@ def orchestration_hook(mode):
     if not path.exists():
         return 0
     config = json.loads(path.read_text())
-    ids, workers = ready_work(Path(config['root']), Path(config['run_dir']), config['goal'])
+    root, directory, goal = Path(config['root']), Path(config['run_dir']), config['goal']
+    try:
+        ids, workers = ready_work(root, directory, goal, deadline=15)
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        detail = ' '.join(str(error).splitlines())
+        hook_diagnostic(mode, 'runs: queue could not be read: ' + detail + ready_cache(root, directory, goal))
+        return 0
     if mode == 'stop' and ids:
         print(json.dumps({'decision': 'block', 'reason':
               'Idle ready beads: ' + ', '.join(ids) + '; dispatch them in the background, then end the turn.'}))
@@ -211,6 +276,13 @@ def orchestration_hook(mode):
         print(f'Running workers: {workers}\nDispatchable ready beads: {len(ids)} (first 15)')
         print('\n'.join(ids[:15]))
     return 0
+
+
+def seconds(value):
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError('expected a positive finite number of seconds')
+    return number
 
 
 def main():
@@ -226,11 +298,14 @@ def main():
     result.add_argument('beads', nargs='+', type=identifier)
     ready = sub.add_parser('ready', help='list dispatchable beads in the current bd repo; exits 0 empty, 1 ready, 2 error')
     ready.add_argument('--parent', type=identifier, help='limit work to this goal')
+    ready.add_argument('--deadline', type=seconds, default=os.environ.get('ORCH_READY_DEADLINE', '120'),
+                       help='total bd read budget in seconds (ORCH_READY_DEADLINE; default: 120); '
+                            'up to 3 attempts per call with 1s then 2s backoff')
     mark = sub.add_parser('mark', help='mark the owning orchestrator session in the current bd repo')
     mark.add_argument('session', type=identifier)
     mark.add_argument('goal', type=identifier)
-    sub.add_parser('stop', help='Claude Code Stop hook; read event JSON from stdin')
-    sub.add_parser('compact', help='Claude Code compact hook; read event JSON from stdin')
+    sub.add_parser('stop', help='Claude Code Stop hook; 15s read budget, allow stop on errors with a system message and cached count and age')
+    sub.add_parser('compact', help='Claude Code compact hook; 15s read budget, report errors with cached count and age on stdout')
     internal = sub.add_parser('_run')
     internal.add_argument('prefix')
     args = parser.parse_args()
@@ -241,7 +316,7 @@ def main():
             return results(args.beads)
         directory = Path(os.environ.get('ORCH_RUN_DIR', Path.cwd() / 'docs/superpowers/bead-runs')).resolve()
         if args.action == 'ready':
-            ids, _ = ready_work(Path.cwd(), directory, args.parent)
+            ids, _ = ready_work(Path.cwd(), directory, args.parent, args.deadline)
             if ids:
                 print('\n'.join(ids))
             return int(bool(ids))
@@ -257,8 +332,12 @@ def main():
             return orchestration_hook(args.action)
         return worker(args.prefix)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
-        print('runs: ' + ' '.join(str(error).splitlines()), file=sys.stderr)
-        return 0 if args.action in ('stop', 'compact') else 2
+        detail = ' '.join(str(error).splitlines())
+        if args.action in ('stop', 'compact'):
+            hook_diagnostic(args.action, 'runs: queue could not be read: ' + detail)
+            return 0
+        print('runs: ' + detail, file=sys.stderr)
+        return 2
 
 
 if __name__ == '__main__':
