@@ -12,6 +12,7 @@ decision, and writing text that people will read. They work in Claude Code and C
 - **jury**: Use when a decision has more than one defensible answer and one model's judgement is not enough: "ask the jury", "get a second opinion from several models", a design choice between two workable options, or a skill that reaches a question it cannot settle on its own, or to review rulings taken earlier. Convenes independent blind jurors on one self-contained question.
 - **review-loop**: Bound an audit-and-fix loop on a code change to a few rounds and end it, calling audit-changes for the finding half. Use when the user wants a branch, patch, or pull request reviewed and fixed, iterated until it is ready, or wants such a loop bounded, including "review this PR and fix what matters", "audit and fix this branch", and "once it lands, review it". Prefer audit-changes alone when the request is to audit, inspect, or report with no fixing.
 - **review-protocol**: Shared lane brief and run script for audit-changes and harden-plan. Not invoked directly.
+- **review-queue**: Audit requested pull requests, prepare small fixes and review drafts, and collect the maintainer's next actions.
 - **writing-for-humans**: Use when drafting or revising something the user will send, post, file, or keep: a PR body, a review, an issue, a status update, a summary, an email, a message to a colleague. Ordinary replies in this conversation keep their usual style.
 
 `audit-changes`, `harden-plan` and `review-loop` read their reviewer briefs and run script
