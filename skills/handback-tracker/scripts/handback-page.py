@@ -242,6 +242,14 @@ def validate(state, render=False):
                         raise Usage("truncated juror cannot hold evidence: " + row["juror"])
                 if render and not any(field in row for field in ("pick", "reason", "status")):
                     raise Usage("jury decision %s is not converted yet" % sid)
+        if render and step["status"] == "open":
+            if "direct" in step:
+                direct = step["direct"]
+                if (not isinstance(direct, dict) or direct.get("reason") not in ("access", "intent", "action") or
+                        not isinstance(direct.get("text"), str) or not direct["text"].strip()):
+                    raise Usage("decision direct needs reason access, intent, or action and nonempty text: " + sid)
+            elif "jury" not in step:
+                raise Usage("open decision needs validated jury evidence or a direct reason: " + sid)
     for item in state.get("appendix", []):
         if not isinstance(item, dict) or not isinstance(item.get("title"), str) or not item["title"].strip() or not isinstance(item.get("text"), str):
             raise Usage("appendix items need a nonempty title and source text")
@@ -339,6 +347,8 @@ def validate_reference_links(state):
                 preview_path = "%s.previews[%d]" % (path, preview_index)
                 check(preview["title"], preview_path + ".title")
         if step["kind"] == "decision":
+            if step["status"] == "open" and "direct" in step:
+                fields(step["direct"], ("text",), path + ".direct")
             for option_index, option in enumerate(step.get("options", [])):
                 fields(option, ("id", "label"), "%s.options[%d]" % (path, option_index))
             if "jury" in step:
@@ -733,6 +743,9 @@ def step_html(step, text):
         body = '<p class="decision-state"><strong>%s</strong></p>' % esc(decision_state(step)) if decision_state(step) else ""
         if step.get("context"):
             body += prose_html(step["context"], text)
+        if not finished and "direct" in step:
+            body += '<p><strong>Direct reason (%s):</strong> %s</p>' % (
+                esc(step["direct"]["reason"]), text(step["direct"]["text"]))
         if "question" in step:
             body += '<details class="appendix"><summary>Question sent to the jury</summary><pre>\n%s</pre></details>' % esc(step["question"])
         if "jury" in step:
@@ -800,6 +813,8 @@ def decision_md(step, text):
     lines = ["**%s**" % decision_state(step), ""] if decision_state(step) else []
     if step.get("context"):
         lines += [prose_md(step["context"], text), ""]
+    if step["status"] == "open" and "direct" in step:
+        lines += ["Direct reason (%s): %s" % (step["direct"]["reason"], text(step["direct"]["text"])), ""]
     if "question" in step:
         lines += ["Question sent to the jury:", ""] + fenced(step["question"])
     if "jury" in step:

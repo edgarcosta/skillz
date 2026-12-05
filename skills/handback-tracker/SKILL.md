@@ -105,6 +105,13 @@ The JSON fields are:
   quoted notes and replies in a closed read-only disclosure. Later feedback goes through chat.
   Jury decisions keep nonempty `options` at every status; `recommendation` is optional when settled.
   Queue later decisions in `after` with owner `You`.
+- An open decision needs validated `jury` evidence or `direct`: an object with `reason`
+  (`access` for access only the user holds, `intent` for their own intent, or `action` for an action
+  in their name) and nonempty `text` explaining that reason. Render exits 2 if neither is present
+  or a supplied `direct` is invalid, and prints the declared reason and explanation on the card.
+  This checks the declaration, not its truth or the jury's authority.
+  Migration: before rendering an older state, convert each open unjuried decision through `jury`
+  or add a truthful `direct` reason. Closed decisions and commands keep their existing validation.
 - Optional decision `waiting`, a boolean: `true` marks a decision that holds work until the user rules.
   Set it on a card whose `decision-review verdict` action is `wait`; `decision-review collect` sets it itself.
   The verdict alone decides the marker; a review label is not a wait verdict.

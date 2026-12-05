@@ -49,6 +49,7 @@ class ShortDecisionsTest(unittest.TestCase):
     def render(self, updates, markdown=False):
         step = {
             "id": "release-choice", "num": 7, "kind": "decision", "status": "open",
+            "direct": {"reason": "action", "text": "Starting the release uses your approval."},
             "title": "Start the ready work?", "context": "The release is waiting. Start ready work or wait? Waiting keeps that work idle.",
             "recommendation": "Start ready work. Waiting delays it.",
             "options": [{"id": "A", "label": "Start ready work"}],
@@ -145,6 +146,7 @@ class FinishedCardsTest(unittest.TestCase):
     def test_open_actions_appear_first_in_number_order(self):
         decision = {
             "id": "choice", "num": 4, "kind": "decision", "status": "open",
+            "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path", "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
         }
@@ -205,6 +207,7 @@ class FinishedCardsTest(unittest.TestCase):
     def test_open_groups_follow_state_order_before_ungrouped_steps(self):
         steps = [{
             "id": str(num), "num": num, "kind": "decision", "status": "open",
+            "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose path %d" % num, "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
         } for num in range(1, 8)]
@@ -325,6 +328,7 @@ class FinishedCardsTest(unittest.TestCase):
     def test_recommendation_markers_belong_to_the_named_option(self):
         step = {
             "id": "choice", "num": 1, "kind": "decision", "status": "open",
+            "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path",
             "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
         }
@@ -491,6 +495,7 @@ class FinishedCardsTest(unittest.TestCase):
     def test_open_cards_stay_expanded(self):
         step = {
             "id": "pending", "num": 1, "kind": "decision", "status": "open",
+            "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path", "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
         }
@@ -529,6 +534,7 @@ class NamedReferencesTest(unittest.TestCase):
                  "title": references[3][0], "where": references[4][0], "why": references[5][0],
                  "success": references[6][0], "command": "echo 'PR 9001'"},
                 {"id": "review", "num": 2, "kind": "decision", "status": "open",
+                 "direct": {"reason": "action", "text": "Accepting the fix uses your approval."},
                  "title": "Review the fix", "context": references[7][0],
                  "recommendation": "Use A", "options": [{"id": "A", "label": "Accept"}]},
             ], "after": [], "sessions": [], "done": [], "side_notes": [],
