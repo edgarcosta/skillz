@@ -951,16 +951,18 @@ class ReadResponsesTest(unittest.TestCase):
 
 class CommandPointerCLI(unittest.TestCase):
     def setUp(self):
-        scratch = Path.cwd() / "_worktrees/tmp"
+        scratch = SCRIPT.resolve().parents[4] / "_worktrees/tmp"
         scratch.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=scratch)
         self.addCleanup(self.temp.cleanup)
         self.work = Path(self.temp.name)
         self.source = self.work / "state.json"
         self.output = self.work / "page.md"
+        self.body = self.work / "body.md"
+        self.body.write_text("Fix the bug.\n", encoding="utf-8")
         self.step = dict(id="push", num=1, kind="command", status="open", title="Push the fix",
                          where="Local shell", why="Publish the fix", success="The branch exists",
-                         command="echo ready")
+                         command="echo ready", previews=[dict(title="PR body", path=str(self.body))])
         self.state = dict(title="Release tracker", goal="Finish release", now="Push the fix",
                           updated="2026-12-02", steps=[self.step], after=[], sessions=[], done=[], side_notes=[])
         self.env = dict(os.environ)
@@ -986,6 +988,7 @@ class CommandPointerCLI(unittest.TestCase):
         self.git("init", "--bare", str(self.work / "remote.git"))
         self.git("remote", "add", "origin", str(self.work / "remote.git"))
         self.step["command"] = "git push -u origin fix/demo"
+        self.step["why"] = "Publish fix/demo, local only in " + str(self.work)
         self.step["live"] = dict(checkout=str(self.work), remote="origin", branch="fix/demo",
                                  repo="example/project", head="contributor:fix/demo", files=["fix.py"], remote_sha=None,
                                  base=self.git("rev-parse", "HEAD"))
@@ -1020,6 +1023,101 @@ class CommandPointerCLI(unittest.TestCase):
             self.step.update(status="done", result="Already run")
             self.render(md=md)
             self.step.update(status="open")
+
+    def test_render_requires_matching_target_references_in_why(self):
+        cases = [
+            ("git push -u origin fix/demo", "fix/demo"),
+            ("git -C /work/repo push --delete origin fix/demo", "fix/demo"),
+            ("git push -o ci.skip origin fix/demo", "fix/demo"),
+            ("gh pr create -R example/project --head contributor:fix/demo -F /work/body.md", "fix/demo"),
+            ("gh pr create -R example/project --head=contributor:fix/demo -F /work/body.md", "fix/demo"),
+            ("gh pr create -R example/project -H contributor:fix/demo -F /work/body.md", "fix/demo"),
+            ("gh pr merge 42 -R example/project --merge", "42"),
+            ("gh pr checks -R example/project 42 --watch", "42"),
+            ("echo ready && gh pr review 42 -R example/project --approve", "42"),
+        ]
+        for md in (True, False):
+            self.step.update(command="echo ready", why="Produce output")
+            self.render(md=md)
+            previous = self.output.read_bytes()
+            for command, target in cases:
+                with self.subTest(command=command, md=md):
+                    self.step.update(command=command.replace("/work/body.md", str(self.body)), why="Publish the fix; see https://github.com/example/project")
+                    result = self.render(code=2, md=md)
+                    self.assertIn(target, result.stderr)
+                    self.assertIn("why", result.stderr)
+                    self.assertEqual(self.output.read_bytes(), previous)
+
+    def test_render_accepts_matching_links_and_local_only_branches(self):
+        self.state["repo"] = "example/project"
+        branch = "[fix/demo](https://github.com/contributor/project/tree/fix/demo)"
+        local = "fix/demo is local only in /work/repo"
+        cases = [
+            ("git push -u origin fix/demo", "Publish " + branch),
+            ("git push origin v1.2.0", "Publish https://github.com/example/project/releases/tag/v1.2.0"),
+            ("git push -u origin fix/demo", "Local only in /work/repo: publish fix/demo."),
+            ("git push -u origin fix/demo", "Pushes the local branch fix/demo (worktree /work/repo; not on GitHub yet)"),
+            ("git -C /work/repo push -o ci.skip origin fix/demo", "Publish " + branch),
+            ("git push --force-with-lease=refs/heads/fix/demo:abc origin fix/demo", "Publish " + local),
+            ("git push origin fix/demo && gh pr create -R example/project -H contributor:fix/demo -F /work/body.md",
+             "Publish " + local + ", then open a pull request from it"),
+            ("gh pr create -R example/project --head contributor:fix/demo -F /work/body.md", "Open a PR from " + branch),
+            ("gh pr merge 42 -R example/project --merge", "Merge #42"),
+            ("gh pr checks 42 -R example/project", "Check example/project#42"),
+            ("gh pr review 42 -R example/project --approve", "Approve https://github.com/example/project/pull/42"),
+            ("gh pr merge 42 -R example/project", "Merge the fix (https://github.com/example/project/pull/42)"),
+            ("gh pr merge 42 -R example/project", "Merge https://github.com/example/project/pull/42: CI is green"),
+            ("gh pr view 42 -R example/project", "Read [the change](https://github.com/example/project/pull/42)"),
+            ("gh pr create -R example/project -F /work/body.md", "Open a pull request"),
+            ("git cherry-pick abc123", "Apply the commit"),
+            ("gh pr list --limit 42", "List pull requests"),
+            ("printf 'git push origin fix/demo'", "Show an example"),
+            ("my-push origin fix/demo", "Publish the fix"),
+        ]
+        for md in (True, False):
+            for command, why in cases:
+                with self.subTest(command=command, md=md):
+                    self.step.update(command=command.replace("/work/body.md", str(self.body)), why=why)
+                    self.render(md=md)
+
+    def test_render_does_not_match_other_targets_or_other_step_fields(self):
+        self.state["repo"] = "example/project"
+        for command, why in [
+            ("gh pr merge 42 -R example/project", "Merge #420"),
+            ("gh pr merge 42 -R example/project", "Merge other/project#42"),
+            ("gh pr merge 42 -R example/project", "Merge https://github.com/other/project/pull/42"),
+            ("git push origin fix/demo", "Publish https://github.com/example/project/tree/fix/demo-other"),
+            ("git push origin fix/demo", "fix/other is local only in /work/repo"),
+            ("git push origin fix/demo", "fix/demo.other is local only in /work/repo"),
+            ("git push origin fix/demo", "fix/demo is local only"),
+            ("git push origin fix/demo", "fix/demo has a draft at /work/body.md"),
+            ("gh pr create --head contributor:fix/demo -F /work/body.md",
+             "Publish https://github.com/other/project/tree/fix/demo"),
+        ]:
+            with self.subTest(command=command, why=why):
+                self.step.update(command=command.replace("/work/body.md", str(self.body)), why=why,
+                                 success="See https://github.com/example/project/pull/42")
+                self.render(code=2)
+        self.step.update(command="git push origin fix/demo", why="Published", status="done", result="Already run")
+        self.render()
+
+    def test_pointer_keeps_repository_for_bare_pr_references(self):
+        self.live_branch()
+        self.git("push", "origin", "fix/demo")
+        sha = self.git("rev-parse", "HEAD")
+        self.state["repo"] = "example/project"
+        self.step["command"] = "gh pr edit 42 -R example/project -F " + str(self.body)
+        self.step["why"] = "Update #42"
+        self.step["live"].update(remote_sha=sha, pr=42)
+        self.set_pulls([dict(number=42, state="open", merged_at=None, updated_at="2099-12-02T00:00:00Z",
+                             html_url="https://github.com/example/project/pull/42",
+                             head=dict(label="contributor:fix/demo", sha=sha))])
+        self.render()
+        self.cli("pointer", "push")
+
+    def test_render_reports_command_format_before_missing_targets(self):
+        self.step["command"] = "git push origin fix/demo\ngh pr create -R example/project"
+        self.assertIn("joined-paste", self.render(code=2).stderr)
 
     def test_pointer_accepts_a_semicolon_terminated_push(self):
         self.live_branch()

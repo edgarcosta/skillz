@@ -29,7 +29,7 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 try:
     from markdown_it import MarkdownIt
@@ -362,6 +362,16 @@ def validate_reference_links(state):
             check(group["title"], "state.groups[%d].title" % index)
 
 
+def trim_url(url):
+    while True:
+        previous = url
+        url = url.rstrip(".,;:!?*]")
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1]
+        if url == previous:
+            return url
+
+
 def linked_text(value, repo, markdown=False):
     text = md_text if markdown else esc
     value = str(value)
@@ -372,13 +382,7 @@ def linked_text(value, repo, markdown=False):
         url = match["target"] or match["autolink"] or match["url"]
         tail = ""
         if match["url"]:
-            while True:
-                previous = url
-                url = url.rstrip(".,;:!?*]")
-                while url.endswith(")") and url.count(")") > url.count("("):
-                    url = url[:-1]
-                if url == previous:
-                    break
+            url = trim_url(url)
             tail = match[0][len(url):]
         if match["target"] and not url.startswith(("http://", "https://")):
             reference = re.fullmatch(r"(?:(?P<repo>" + REPO + r"))?#(?P<number>[0-9]+)", url)
@@ -1086,6 +1090,111 @@ def check_previews(step, checker):
             raise Usage("step %s missing preview for body file: %s" % (step["id"], path))
 
 
+def command_parts(command):
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|{}()")
+    lexer.whitespace_split = True
+    part = []
+    try:
+        for word in lexer:
+            if word and all(char in ";&|{}()" for char in word):
+                if part:
+                    yield part
+                    part = []
+            else:
+                part.append(word)
+        if part:
+            yield part
+    except ValueError:
+        return
+
+
+def command_options(words, valued):
+    options, operands = {}, []
+    words = iter(words)
+    for word in words:
+        if word == "--":
+            operands.extend(words)
+            break
+        key, separator, value = word.partition("=")
+        if key in valued:
+            options[key] = value if separator else next(words, "")
+        elif not word.startswith("-"):
+            operands.append(word)
+    return options, operands
+
+
+def why_links(why, repo):
+    for match in LINK.finditer(why):
+        url = match["target"] or match["autolink"] or match["url"]
+        if not url or not url.startswith(("https://", "http://")):
+            reference_repo, number = match["repo"], match["number"]
+            if match["target"]:
+                reference = re.fullmatch(r"(" + REPO + r")?#([0-9]+)", match["target"])
+                if not reference:
+                    continue
+                reference_repo, number = reference.groups()
+            if not number or not (reference_repo or repo):
+                continue
+            url = "https://github.com/%s/issues/%s" % (reference_repo or repo, number)
+        parsed = urlsplit(trim_url(url) if match["url"] else url)
+        if parsed.hostname == "github.com":
+            yield unquote(parsed.path).rstrip("/")
+
+
+def check_targets(state, step):
+    why = step["why"]
+    links = list(why_links(why, state.get("repo")))
+
+    def branch_reference(branch, owner=None):
+        if any(re.fullmatch(r"/" + (re.escape(owner) if owner else r"[^/]+") +
+                            r"/[^/]+/(?:tree|releases/tag)/" + re.escape(branch), path) for path in links):
+            return True
+        return (re.search(r"(?<![\w/.-])" + re.escape(branch) + r"(?![\w/-]|\.[\w/.-])", why) and
+                re.search(r"\blocal(?:[ -]only| branch)\b", why, re.IGNORECASE) and
+                re.search(r"(?<![\w:/])/(?:[^\s<>()]+)", why))
+
+    for words in command_parts(step["command"]):
+        missing = []
+        if words[0] == "git":
+            args = words[1:]
+            while args and args[0].startswith("-"):
+                key, separator, _ = args[0].partition("=")
+                if key not in {"-C", "-c", "--git-dir", "--work-tree"}:
+                    break
+                args = args[1 if separator else 2:]
+            if not args or args[0] != "push":
+                continue
+            _, args = command_options(args[1:], {"--repo", "--receive-pack", "--exec", "-o", "--push-option"})
+            if len(args) < 2:
+                continue
+            for branch in args[1:]:
+                if re.fullmatch(r"[A-Za-z0-9_./-]+", branch) and not branch_reference(branch):
+                    missing.append(branch)
+        elif words[0] == "gh":
+            valued = {"-R", "--repo", "--hostname", "-H", "--head", "-F", "--body-file", "-t", "--title",
+                      "-b", "--body", "-B", "--base", "-l", "--label", "-a", "--assignee", "-r", "--reviewer",
+                      "--match-head-commit", "--interval", "-i", "--jq", "--json", "-q", "--template", "-T"}
+            options, args = command_options(words[1:], valued)
+            if len(args) < 2 or args[0] != "pr":
+                continue
+            repo = options.get("-R", options.get("--repo", state.get("repo")))
+            selectors = {"checks", "checkout", "close", "comment", "diff", "edit", "lock", "merge", "ready",
+                         "reopen", "review", "unlock", "update-branch", "view"}
+            if args[1] in selectors and len(args) > 2 and args[2].isdigit():
+                number = args[2]
+                prefix = "/" + re.escape(repo) if repo else r"/[^/]+/[^/]+"
+                if not any(re.fullmatch(prefix + r"/(?:pull|issues)/" + number, path) for path in links):
+                    missing.append("PR " + number)
+            head = options.get("-H", options.get("--head", ""))
+            if re.fullmatch(r"[A-Za-z0-9-]+:[A-Za-z0-9_./-]+", head):
+                owner, branch = head.split(":", 1)
+                if not branch_reference(branch, owner):
+                    missing.append(head)
+        if missing:
+            requirement = "matching link" if all(target.startswith("PR ") for target in missing) else "matching link or local-only path"
+            raise Usage("step %s why needs a %s for %s" % (step["id"], requirement, ", ".join(missing)))
+
+
 def check_commands(state):
     checker = sibling_script("check-commands.py")
     for step in state["steps"]:
@@ -1096,6 +1205,7 @@ def check_commands(state):
             number, column, rule = hits[0]
             raise Usage("step %s command %d:%d %s" % (step["id"], number, column, rule))
         check_previews(step, checker)
+        check_targets(state, step)
 
 
 def step_digest(step):
@@ -1171,7 +1281,7 @@ def pointer(state, path, sid):
     step = next((step for step in state["steps"] if step["id"] == sid), None)
     if step is None or step["kind"] != "command" or step["status"] != "open":
         raise Usage("pointer needs an open command step")
-    check_commands(dict(steps=[step]))
+    check_commands(dict(state, steps=[step]))
     live = live_selectors(step)
     record = checked_render(state, path)
     entry = record["steps"].get(sid, {})
