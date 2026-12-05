@@ -6,10 +6,121 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+
+SMALL_ROUND_SECONDS = 600
+
+
+def records(directory, bead):
+    pattern = re.compile(re.escape(bead) + r'(?:-r([0-9]+))?\.log')
+    return sorted((path for path in directory.glob(bead + '*.log') if pattern.fullmatch(path.name)),
+                  key=lambda path: int(pattern.fullmatch(path.name).group(1) or 1))
+
+
+def saved_report(prefix):
+    path = Path(prefix + '.supervisor.json')
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def supervisor_summary(prefix, report):
+    stop = 'stop not requested'
+    if report['supervisor_status'] in (124, 125):
+        stop = 'stop confirmed' if report['stop_confirmed'] else 'stop unconfirmed; held'
+    completion = 'completed result present (worker summary)' if report['completed_result'] else 'no completed result'
+    remaining = ' '.join(report['remaining_work'].splitlines())
+    replacement = report.get('replacement') or 'none'
+    if report.get('replacement_account'):
+        replacement += '; account: ' + report['replacement_account']
+    return (
+        f"Run: {Path(prefix).name}; account: {report['account']}; supervisor: {report['supervisor_status']}; "
+        f"child: {report['child_status']}\n"
+        f"Deadline: {report['deadline_seconds']} seconds; {stop}; {completion}\n"
+        f'Remaining work: {remaining}\n'
+        'Inspect completed results and partial effects before replacement; dispatcher owns the decision.\n'
+        f'Replacement: {replacement}\n'
+    )
+
+
+def publish_report(prefix, report):
+    Path(prefix + '.supervisor.json').write_text(json.dumps(report) + '\n')
+    Path(prefix + '.supervisor.summary').write_text(supervisor_summary(prefix, report))
+
+
+def record_lost_supervisor(prefix):
+    summary = Path(prefix + '.summary')
+    report = dict(json.loads(Path(prefix + '.job.json').read_text()),
+                  supervisor_status=125, child_status=None, stop_confirmed=False,
+                  completed_result=summary.exists() and bool(summary.read_text().strip()),
+                  replacement=None)
+    publish_report(prefix, report)
+    Path(prefix + '.exit').write_text('125\n')
+    return report
+
+
+def effects_snapshot(worktree, directory, prefix):
+    job = json.loads(Path(prefix + '.job.json').read_text())
+    diff = subprocess.check_output(['git', 'diff', '--binary', job['starting_commit']], cwd=worktree)
+    status = subprocess.check_output(['git', 'status', '--short'], cwd=worktree, text=True)
+    untracked = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=worktree)
+    digest = hashlib.sha256(diff)
+    digest.update(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=worktree))
+    for name in untracked.split(b'\0'):
+        if not name:
+            continue
+        path = worktree / os.fsdecode(name)
+        if path.is_relative_to(directory):
+            continue
+        digest.update(name)
+        digest.update(os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes())
+    evidence = {'status': status, 'diff': diff.decode(errors='replace')}
+    for suffix in ('summary', 'log'):
+        path = Path(prefix + '.' + suffix)
+        content = path.read_bytes() if path.exists() else b''
+        digest.update(content)
+        evidence[suffix] = content.decode(errors='replace')
+    evidence['digest'] = digest.hexdigest()
+    return evidence
+
+
+def inspect_run(run, effects, remaining):
+    worktree, directory = run_dir()
+    prefix = str(directory / run)
+    report = saved_report(prefix)
+    if not report and Path(prefix + '.job.json').exists() and not Path(prefix + '.exit').exists():
+        try:
+            os.kill(int(Path(prefix + '.pid').read_text()), 0)
+        except ProcessLookupError:
+            report = record_lost_supervisor(prefix)
+    if not report or report['supervisor_status'] not in (124, 125):
+        raise ValueError('inspection requires a timed-out or interrupted small round; other runs stay held')
+    if not report['stop_confirmed']:
+        group = Path(prefix + '.pgid')
+        if not group.exists() or not group_stopped(int(group.read_text())):
+            raise ValueError('inspection requires a confirmed stop; unknown termination stays held')
+        report['stop_confirmed'] = True
+        publish_report(prefix, report)
+    evidence = effects_snapshot(worktree, directory, prefix)
+    path = Path(prefix + '.inspection.json')
+    if effects is not None or remaining is not None:
+        if not effects or not effects.strip() or not remaining or not remaining.strip():
+            raise ValueError('record both partial-effect assessment and remaining work')
+        if not path.exists() or json.loads(path.read_text())['digest'] != evidence['digest']:
+            raise ValueError('run inspect without arguments first; effects changed or were not inspected')
+        evidence.update(effects=effects, remaining_work=remaining)
+        Path(prefix + '.recovery.json').write_text(json.dumps(evidence) + '\n')
+        print(f'{run}: dispatcher inspection recorded; replacement remains manual')
+    else:
+        path.write_text(json.dumps(evidence) + '\n')
+        print(supervisor_summary(prefix, report), end='')
+        print('Working tree:\n' + evidence['status'] + evidence['diff'])
+        print('Worker result:\n' + evidence['summary'])
+        print('Worker log:\n' + evidence['log'])
+    return 0
 
 
 def run_dir():
@@ -23,8 +134,24 @@ def identifier(value):
     return value
 
 
-def dispatch(bead, lane, extra, yolo):
+def dispatch(bead, lane, extra, yolo, small_round=False, small_round_kind=None):
     worktree, directory = run_dir()
+    if small_round != (small_round_kind is not None):
+        raise ValueError('--small-round requires --small-round-kind edit or readback, and vice versa')
+    recovery, previous_prefix = None, None
+    previous = [log for log in records(directory, bead) if log.with_suffix('.pid').exists()]
+    if previous:
+        previous_prefix = str(previous[-1])[:-4]
+        report = saved_report(previous_prefix)
+        if Path(previous_prefix + '.job.json').exists() and not Path(previous_prefix + '.exit').exists():
+            raise ValueError('replacement held: the small round is running or its termination is unknown')
+        if report and report['supervisor_status'] in (124, 125):
+            recovery_file = Path(previous_prefix + '.recovery.json')
+            if not report['stop_confirmed'] or not recovery_file.exists():
+                raise ValueError('replacement held: confirm stop and inspect results and partial effects first')
+            recovery = json.loads(recovery_file.read_text())
+            if recovery['digest'] != effects_snapshot(worktree, directory, previous_prefix)['digest']:
+                raise ValueError('replacement held: partial effects changed after inspection')
     child = json.loads(subprocess.check_output(['bd', 'show', bead, '--json'], cwd=worktree))[0]
     tiers = [label for label in child.get('labels', []) if label.startswith('tier:')]
     if (len(tiers) != 1 or tiers[0] not in ('tier:cheap', 'tier:mid', 'tier:top')
@@ -77,6 +204,17 @@ def dispatch(bead, lane, extra, yolo):
             f'Summary file: {prefix}.summary\n'
             'Write that summary to the named scratch file as well as the final reply.\n' + extra
         )
+        if small_round:
+            prompt += (f'\nSmall round: dispatcher declares this a bounded {small_round_kind}.\n'
+                       f'Stop-and-report deadline: {SMALL_ROUND_SECONDS} seconds; no automatic replacement.\n')
+            Path(prefix + '.job.json').write_text(json.dumps({
+                'deadline_seconds': SMALL_ROUND_SECONDS, 'kind': small_round_kind,
+                'account': pick['wrapper'], 'starting_commit': start,
+                'remaining_work': extra or child['acceptance_criteria']}))
+        if recovery:
+            prompt += (f'\nPrevious run: {Path(previous_prefix).name}\n'
+                       f"Dispatcher partial-effect assessment: {recovery['effects']}\n"
+                       f"Remaining work: {recovery['remaining_work']}\n")
         Path(prefix + '.prompt').write_text(prompt)
         args = shlex.split(pick['args'])
         bypass = []
@@ -96,6 +234,10 @@ def dispatch(bead, lane, extra, yolo):
                          cwd=worktree, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
         Path(prefix + '.pid').write_text(str(process.pid) + '\n')
+        if recovery:
+            report['replacement'] = Path(prefix).name
+            report['replacement_account'] = pick['wrapper']
+            publish_report(previous_prefix, report)
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError):
         Path(prefix + '.exit').write_text('2\n')
         raise
@@ -105,7 +247,72 @@ def dispatch(bead, lane, extra, yolo):
     return 0
 
 
+def group_stopped(group):
+    try:
+        output = subprocess.run(['ps', '-eo', 'pgid=,stat='], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if output.returncode:
+        return False
+    return not any(int(fields[0]) == group and not fields[1].startswith('Z')
+                   for line in output.stdout.splitlines() if len(fields := line.split()) == 2)
+
+
+def stop_group(process):
+    # The supervisor stays outside the recorded worker group so it can report after SIGKILL.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return False
+        until = time.monotonic() + 2
+        while True:
+            process.poll()
+            if group_stopped(process.pid):
+                return True
+            if time.monotonic() >= until:
+                break
+            time.sleep(.02)
+    return False
+
+
 def worker(prefix):
+    job_path = Path(prefix + '.job.json')
+    if job_path.exists():
+        job = json.loads(job_path.read_text())
+        command = json.loads(Path(prefix + '.command.json').read_text())
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            print(error, file=sys.stderr)
+            report = dict(job, supervisor_status=2, child_status=None, stop_confirmed=False,
+                          completed_result=False, replacement=None)
+            publish_report(prefix, report)
+            Path(prefix + '.exit').write_text('2\n')
+            return 2
+        Path(prefix + '.pgid').write_text(str(process.pid) + '\n')
+        timed_out, confirmed = False, False
+        deadline = time.monotonic() + job['deadline_seconds']
+        try:
+            process.wait(timeout=job['deadline_seconds'])
+            # A wrapper exit does not establish that its descendants finished.
+            while not group_stopped(process.pid):
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(command, job['deadline_seconds'])
+                time.sleep(.05)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            confirmed = stop_group(process)
+        summary = Path(prefix + '.summary')
+        code = (124 if confirmed else 125) if timed_out else (0 if process.returncode == 0 else 1)
+        report = dict(job, supervisor_status=code, child_status=process.poll(), stop_confirmed=confirmed,
+                      completed_result=summary.exists() and bool(summary.read_text().strip()), replacement=None)
+        publish_report(prefix, report)
+        print(supervisor_summary(prefix, report), end='', flush=True)
+        Path(prefix + '.exit').write_text(str(code) + '\n')
+        return code
     try:
         command = json.loads(Path(prefix + '.command.json').read_text())
         code = subprocess.run(command, stdin=subprocess.DEVNULL).returncode
@@ -117,13 +324,11 @@ def worker(prefix):
     return code
 
 
-def results(beads):
+def results(beads, exact=False):
     _, directory = run_dir()
     status = 0
     for bead in beads:
-        pattern = re.compile(re.escape(bead) + r'(?:-r([0-9]+))?\.log')
-        logs = [path for path in directory.glob(bead + '*.log') if pattern.fullmatch(path.name)]
-        logs.sort(key=lambda path: int(pattern.fullmatch(path.name).group(1) or 1))
+        logs = [directory / (bead + '.log')] if exact else records(directory, bead)
         if not logs:
             print(f'{bead}: no runs')
             status = 2
@@ -137,14 +342,44 @@ def results(beads):
                 try:
                     os.kill(int(pid_file.read_text().strip()), 0)
                 except ProcessLookupError:
-                    code = 'interrupted'
+                    if Path(prefix + '.job.json').exists():
+                        record_lost_supervisor(prefix)
+                        code = '125'
+                    else:
+                        code = 'interrupted'
                 except PermissionError:
                     pass
             print(f'{log.stem}: exit {code}')
-            lines = summary.read_text().splitlines()[:5] if summary.exists() else log.read_text().splitlines()[-5:]
+            report = saved_report(prefix)
+            if report:
+                print(supervisor_summary(prefix, report), end='')
+            lines = summary.read_text().splitlines()[:5] if summary.exists() else (
+                [] if report else log.read_text().splitlines()[-5:])
             print('\n'.join(lines))
-        status = max(status, 0 if code == '0' else 2 if code == 'running' else 1)
+        status = max(status, int(code) if report and code in ('2', '124', '125')
+                     else 0 if code == '0' else 2 if code == 'running' else 1)
     return status
+
+
+def wait_run(run):
+    _, directory = run_dir()
+    prefix = str(directory / run)
+    if not Path(prefix + '.log').exists():
+        raise ValueError('no recorded run')
+    while not Path(prefix + '.exit').exists():
+        pid_file = Path(prefix + '.pid')
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), 0)
+            except (ProcessLookupError, PermissionError):
+                if Path(prefix + '.exit').exists():
+                    break
+                job = Path(prefix + '.job.json')
+                if not job.exists():
+                    raise
+                record_lost_supervisor(prefix)
+        time.sleep(.05)
+    return results([run], exact=True)
 
 
 def running_workers(directory):
@@ -346,11 +581,21 @@ def main():
     start = sub.add_parser('dispatch')
     start.add_argument('--yolo', action='store_true',
                        help='inherit a session running without permission prompts')
+    start.add_argument('--small-round', action='store_true',
+                       help='opt in to a 600-second stop-and-report deadline; replacement stays manual')
+    start.add_argument('--small-round-kind', choices=('edit', 'readback'),
+                       help='declare a bounded edit or readback in the recorded brief; never research, builds, or waits')
     start.add_argument('bead', type=identifier)
     start.add_argument('effort', help='named picker lane; the pick supplies model effort and arguments')
     start.add_argument('extra', nargs='?', default='')
     result = sub.add_parser('result')
     result.add_argument('beads', nargs='+', type=identifier)
+    wait = sub.add_parser('wait', help='wait for one recorded run and deliver its supervisor summary and status')
+    wait.add_argument('run', type=identifier)
+    inspect = sub.add_parser('inspect', help='inspect stopped results and partial effects before manual replacement')
+    inspect.add_argument('run', type=identifier)
+    inspect.add_argument('--effects', help='dispatcher assessment, including effects outside git and the run log')
+    inspect.add_argument('--remaining-work', help='safe remaining work for a separately authorized replacement')
     ready = sub.add_parser('ready', help='list dispatchable beads in the current bd repo; exits 0 empty, 1 ready, 2 error')
     ready.add_argument('--parent', type=identifier, help='limit work to this goal')
     ready.add_argument('--deadline', type=seconds, default=os.environ.get('ORCH_READY_DEADLINE', '120'),
@@ -369,9 +614,13 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'dispatch':
-            return dispatch(args.bead, args.effort, args.extra, args.yolo)
+            return dispatch(args.bead, args.effort, args.extra, args.yolo, args.small_round, args.small_round_kind)
         if args.action == 'result':
             return results(args.beads)
+        if args.action == 'wait':
+            return wait_run(args.run)
+        if args.action == 'inspect':
+            return inspect_run(args.run, args.effects, args.remaining_work)
         directory = Path(os.environ.get('ORCH_RUN_DIR', Path.cwd() / 'docs/superpowers/bead-runs')).resolve()
         if args.action == 'hold':
             return hold(Path.cwd(), directory, args.goal, args.by)
