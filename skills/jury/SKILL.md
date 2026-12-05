@@ -9,6 +9,8 @@ A jury is several models answering one question independently, none of them seei
 
 ## When to convene one
 
+When the user names voters, run a plain vote with one call per named model per item and report their answers, skipping the full jury procedure, including neutrality reads and runoffs.
+
 - A design decision with more than one defensible answer: a target, a layout, a check method, a trade-off between two costs.
 - A review or revision loop that reached its round cap with a question still open. The calling skill says what to ask.
 - Any question the user sends to the jury by name.
