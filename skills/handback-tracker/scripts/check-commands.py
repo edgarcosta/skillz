@@ -185,6 +185,40 @@ def posting_arguments(words):
         index += 1
 
 
+GH_CREATE_VALUE_FLAGS = {
+    "-R", "--repo", "-a", "--assignee", "--attach", "-B", "--base", "-b", "--body",
+    "-F", "--body-file", "-H", "--head", "-l", "--label", "-m", "--milestone",
+    "-p", "--project", "--recover", "-r", "--reviewer", "-T", "--template", "-t", "--title",
+}
+
+
+def gh_web_flags(words, values):
+    if values[:3] != ["gh", "pr", "create"]:
+        return []
+    flags = {}
+    arguments = iter(zip(words[3:], values[3:]))
+    for (_, number, column), word in arguments:
+        if word == "--":
+            break
+        flag, equal, value = word.partition("=")
+        if word.startswith("-") and not word.startswith("--"):
+            flag, value = word[:2], word[2:].removeprefix("=")
+        if flag in GH_CREATE_VALUE_FLAGS and not (equal or value):
+            value = next(arguments, (None, ""))[1]
+        flag = {"-w": "--web", "-d": "--draft", "-e": "--editor", "-r": "--reviewer"}.get(flag, flag)
+        active = value not in ("0", "f", "F", "false", "False", "FALSE")
+        if flag == "--reviewer":
+            active = bool(value)
+        elif flag in ("--no-maintainer-edit", "--attach"):
+            active = True
+        flags[flag] = (active, number, column)
+    if not flags.get("--web", (False,))[0]:
+        return []
+    return [(number, column, "gh-pr-create-web-flags")
+            for flag, (active, number, column) in flags.items()
+            if active and flag in {"--draft", "--reviewer", "--no-maintainer-edit", "--editor", "--dry-run", "--attach"}]
+
+
 def posting_files(block):
     paths, hits, inline = [], [], []
     directory = None
@@ -200,6 +234,7 @@ def posting_files(block):
         except (ValueError, IndexError):
             ambiguous = True
             continue
+        hits.extend(gh_web_flags(words, values))
         command = values[0]
         if command in ("if", "then", "else", "elif", "fi", "for", "while", "until", "case", "esac", "do", "done"):
             ambiguous = unsupported = True
