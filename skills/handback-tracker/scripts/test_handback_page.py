@@ -684,7 +684,7 @@ class PostingPreviewsTest(unittest.TestCase):
             body.write_text("The proposed body.\n", encoding="utf-8")
             other.write_text("An unrelated draft.\n", encoding="utf-8")
             step = {"id": "post", "num": 1, "kind": "command", "status": "open",
-                    "title": "Post the draft", "where": "Local shell", "why": "Publish the change",
+                    "title": "Post the draft", "where": "Local shell", "why": "Publish local-only fix/x from /repo",
                     "success": "The draft is posted",
                     "command": command.replace("DIRECTORY", str(work)).replace("BODY", str(body)).replace("RELATIVE", str(body.relative_to(Path.home())))}
             if preview != "missing":

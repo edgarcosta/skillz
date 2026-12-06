@@ -98,7 +98,7 @@ def check_line(line, final):
         hits.append((len(line.rstrip()), "joined-paste"))
     visible = unquoted_single(line)
     unquoted = unquoted_single(line, hide_double=True)
-    expansion = re.search(r"\$(?=[A-Za-z_0-9{(])|`", visible) or re.search(r"[*?]|\[(?!\[?\s)", unquoted)
+    expansion = re.search(r"\$(?=[A-Za-z_0-9{(@*])|`", visible) or re.search(r"[*?]|\[(?!\[?\s)", unquoted)
     if expansion:
         hits.append((expansion.start() + 1, "shell-expansion"))
     function = re.search(r"(?<![\w-])(?:[A-Za-z_][\w-]*\s*\(\s*\)|function\s+[A-Za-z_][\w-]*)", unquoted)
@@ -106,7 +106,7 @@ def check_line(line, final):
         hits.append((function.start() + 1, "shell-function"))
     tokens = list(TOKEN.finditer(line))
     command = True
-    for token in tokens:
+    for index, token in enumerate(tokens):
         raw = token[0]
         if raw.startswith("#") and (token.start() == 0 or line[token.start() - 1].isspace()):
             break
@@ -114,6 +114,8 @@ def check_line(line, final):
             hits.append((token.start() + 1, "background-command"))
         if command and visible[token.start():token.end()].strip('"') in {"nohup", "screen", "tmux", "setsid", "disown"}:
             hits.append((token.start() + 1, "background-command"))
+        if command and raw == "set" and index + 1 < len(tokens) and tokens[index + 1][0] == "--":
+            hits.append((token.start() + 1, "positional-parameters"))
         command = raw in ("&&", ";", "|", "||", "|&", "{", "}")
         if raw in ("|", "||", "|&") and not logged_pipe(line):
             hits.extend((token.start() + offset + 1, "pipe") for offset in range(raw.count("|")))
