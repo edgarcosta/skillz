@@ -8,6 +8,10 @@ description: >-
 # Bead orchestration
 
 Keep one conversation with the user. Beads hold the plan and context.
+Permit only enumerated orchestration control entry points with exact argument and path grammars;
+delegate implementation, tracker edits and renders, and live checks.
+When [local.md](local.md) exists, read its session-role binding before the first dispatch.
+For Claude Code, this session's ID is `${CLAUDE_SESSION_ID}`; register that rendered value.
 When this conversation owns a tracker, start each user turn with [handback-tracker's Publish and read back](../handback-tracker/SKILL.md#publish-and-read-back), step 4.
 Then read `bd list --label orch:active --limit 0`. Dispatch live branch, PR, and issue checks
 to a mechanical-lane worker using handback-tracker's `scripts/handback-state`; the orchestrator
