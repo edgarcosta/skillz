@@ -194,6 +194,48 @@ GH_CREATE_VALUE_FLAGS = {
 }
 
 
+def script_file_hits(words, values):
+    index = 0
+    while index < len(values):
+        word = values[index]
+        if word in {"if", "then", "else", "elif", "do", "!"} or re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", word):
+            index += 1
+        elif os.path.basename(word) == "env":
+            index += 1
+            while index < len(values) and values[index].startswith("-"):
+                flag = values[index]
+                index += 1
+                if flag == "--":
+                    break
+                if flag in {"-u", "--unset", "-C", "--chdir"}:
+                    index += 1
+        else:
+            break
+    if index >= len(values):
+        return []
+    script = values[index]
+    if os.path.basename(script) in {"bash", "sh", "zsh", "ksh", "source", "."}:
+        arguments = iter(values[index + 1:])
+        script = ""
+        for argument in arguments:
+            if argument == "--":
+                argument = next(arguments, "")
+            elif argument.startswith("-"):
+                if not argument.startswith("--"):
+                    if "c" in argument:
+                        return []
+                    if argument.endswith(("o", "O")):
+                        next(arguments, None)
+                continue
+            script = argument
+            break
+    elif not script.endswith(".sh"):
+        return []
+    if not script or ".tests" in Path(os.path.normpath(script)).parts:
+        return []
+    return [(words[index][1], words[index][2], "script-file: hand back the commands themselves")]
+
+
 def gh_web_flags(words, values):
     if values[:3] != ["gh", "pr", "create"]:
         return []
@@ -236,6 +278,7 @@ def posting_files(block):
         except (ValueError, IndexError):
             ambiguous = True
             continue
+        hits.extend(script_file_hits(words, values))
         hits.extend(gh_web_flags(words, values))
         command = values[0]
         if command in ("if", "then", "else", "elif", "fi", "for", "while", "until", "case", "esac", "do", "done"):
