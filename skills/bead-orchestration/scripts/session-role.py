@@ -354,9 +354,10 @@ def shell_operation(data, scope, session):
         return False
     index = 0
     while index < len(arguments) and arguments[index].startswith('-'):
-        index += 2 if arguments[index] == '--small-round-kind' else 1
+        index += 2 if arguments[index] in ('--small-round-kind', '--force') else 1
     flags, arguments = arguments[:index], arguments[index:]
-    return (options(flags, {'--yolo': None, '--small-round': None,
+    return (options(flags, {'--yolo': None, '--small-round': None, '--read-only': None,
+                           '--force': lambda value: bool(value) and not value.startswith('-'),
                            '--small-round-kind': lambda value: value in ('edit', 'readback')})
             and (('--small-round' in flags) == ('--small-round-kind' in flags))
             and len(arguments) in (2, 3) and bool(IDENTIFIER.fullmatch(arguments[0]))

@@ -221,7 +221,7 @@ def store_environment(directory):
 
 
 def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review,
-             small_round=False, small_round_kind=None):
+             small_round=False, small_round_kind=None, read_only=False, force=None):
     if lane == 'checks':
         return dispatch_check(bead, extra)
     worktree, directory = run_dir()
@@ -256,6 +256,8 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
     start = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=worktree, text=True).strip()
     prefix, log = reserve_run(directory, bead)
     request = ['fleet-pick', '--lane', lane, '--json', '--wave', goal]
+    if force is not None:
+        request.extend(['--force', force])
     for family in author_families:
         request.extend(['--author-family', family])
     for family in reviewed_families:
@@ -278,8 +280,11 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
         return picked.returncode
     try:
         pick = json.loads(picked.stdout)
-        if pick['tier'] != tiers[0].removeprefix('tier:'):
+        forced_model = (force or '').partition(':')[2]
+        if not forced_model and pick['tier'] != tiers[0].removeprefix('tier:'):
             raise ValueError('picked lane tier differs from the child tier')
+        commit_instruction = ('Commit nothing; change only the files this bead names and its notes.'
+                              if read_only else f'Commit the named changes on {branch}.')
         prompt = (
             f'Read child {bead} and goal {goal} with bd show, one issue per bd call. '
             f'Work in {worktree} on branch {branch}.\n'
@@ -295,7 +300,7 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
             'In its existing notes, record a dated entry with the question, method, inputs, code version, '
             'result, evidence location, and resulting decision.\n'
             'Use writing-for-humans for prose. '
-            f'Commit the named changes on {branch} and leave the bead in_progress for review.\n'
+            f'{commit_instruction} Leave the bead in_progress for review.\n'
             'Leave pushes, PR creation, and deployment to the owning session.\n'
             'You have no later turn: if blocked, record what is pending in its notes and stop.\n'
             'When the bead, goal, code, and repo conventions leave more than one defensible answer '
@@ -685,6 +690,8 @@ def main():
     start = sub.add_parser('dispatch')
     start.add_argument('--yolo', action='store_true',
                        help='inherit a session running without permission prompts')
+    start.add_argument('--read-only', action='store_true', help='tell the worker to commit nothing')
+    start.add_argument('--force', metavar='SPEC', help='pass the named account or model to fleet-pick')
     start.add_argument('--small-round', action='store_true',
                        help='opt in to a 600-second stop-and-report deadline; replacement stays manual')
     start.add_argument('--small-round-kind', choices=('edit', 'readback'),
@@ -726,7 +733,8 @@ def main():
     try:
         if args.action == 'dispatch':
             return dispatch(args.bead, args.effort, args.extra, args.yolo, args.author_family,
-                            args.reviewed_family, args.review, args.small_round, args.small_round_kind)
+                            args.reviewed_family, args.review, args.small_round, args.small_round_kind,
+                            args.read_only, args.force)
         if args.action == 'result':
             return results(args.beads)
         if args.action == 'wait':

@@ -604,14 +604,10 @@ def jury_rows(step):
             else:
                 for candidate in authored:
                     oid = candidate["id"]
-                    match = re.fullmatch(re.escape(oid) + r"(?: if |[:,;]\s*| - )(.+)", pick)
+                    match = re.fullmatch(re.escape(oid) + r"[.,;: ]+(.*)", pick)
                     if match:
                         option = oid
-                        conditional = bool(re.search(
-                            r"\b(?:if|provided|condition(?:ed|al) on|on condition|once|when|subject to)\b"
-                            r"|\badopted (?:only )?after\b|\bvalidat(?:e|ed|es|ing|ion)\b.*\bbefore implement(?:ation|ing)\b"
-                            r"|\bwith\b.*\b(?:confirmed|verified)\b", match[1], re.I))
-                        conditional = conditional or pick.startswith(oid + " if ")
+                        conditional = bool(match[1].strip())
                         break
             if option is None:
                 outcome = "abstained" if pick == "none" and not any(o["id"] == "none" for o in step["options"]) else "unmatched pick"

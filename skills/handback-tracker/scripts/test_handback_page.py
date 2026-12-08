@@ -530,7 +530,47 @@ class FinishedCardsTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     support = json.loads(output.read_text())["steps"][0]["jury"]["support"]
                     self.assertEqual(support, [{"juror": "Sol", "option": "A",
-                        "conditional": pick != "A" and not pick.startswith("A:"), "outcome": ""}])
+                        "conditional": pick != "A", "outcome": ""}])
+
+    def test_converter_resolves_pick_separators_and_qualifiers(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            directory = Path(directory)
+            step = {
+                "id": "choice", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
+                "title": "Choose a path", "recommendation": "A",
+                "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
+                "jury": {"lines": [{"juror": "Sol", "model": "reviewer"}]},
+            }
+            state = {"title": "Decision tracker", "goal": "Pick a path", "now": "Review choices",
+                     "updated": "2026-12-08", "steps": [step], "after": [], "sessions": [],
+                     "done": [], "side_notes": []}
+            source, question, reply, output = [directory / name for name in
+                                              ("state.json", "question.txt", "reply.txt", "out.json")]
+            question.write_text("Choose a path.")
+            for label, pick, option, conditional in (
+                    ("Q2", "A.", "A", False),
+                    ("Q1", "B, with numerical bounds selected from workload and memory measurements.", "B", True),
+                    ("Q1", "B; select explicit bounds from measured workload needs and a finite guest-memory budget.", "B", True),
+                    ("Q3", "A, conditional on verified overlapping capacity and isolated replacement routing.", "A", True),
+                    ("Q1", "A, once /info on the live service confirms 90 days", "A", True),
+                    ("Q3", "A", "A", False),
+                    ("Q1", "A unless space", "A", True),
+                    ("Q1", "A IF space", "A", True),
+                    ("Q1", "A if", "A", True),
+                    ("Q1", "Z.", None, False)):
+                with self.subTest(label=label, pick=pick):
+                    step["jury"]["label"] = label
+                    source.write_text(json.dumps(state))
+                    pick_line = "PICK " + label + ": " + pick
+                    reply.write_text(pick_line + "\nREASON " + label + ": Keep work recoverable.\nEND\n")
+                    result = subprocess.run([sys.executable, "-B", str(SCRIPT), "jury", str(source),
+                        "--question", str(question), "--sentinel", "END", "--reply", "Sol=" + str(reply),
+                        "-o", str(output)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    jury = json.loads(output.read_text())["steps"][0]["jury"]
+                    self.assertEqual(jury["support"], [{"juror": "Sol", "option": option,
+                        "conditional": conditional, "outcome": "" if option else "unmatched pick"}])
+                    self.assertEqual(jury["lines"][0]["pick"], pick_line)
 
     def test_proposed_option_names_its_endorser_once(self):
         step = {

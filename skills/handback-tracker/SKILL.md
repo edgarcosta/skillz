@@ -184,14 +184,17 @@ python3 -B <this directory>/scripts/handback-page.py jury CARD.json \
   --reply amber=/absolute/path/reply-a.txt --reply blue=/absolute/path/reply-b.txt -o STATE.json
 ```
 
-Supply every roster juror exactly once through `--reply juror=/absolute/path/reply.txt`
-or `--failed juror=/absolute/path/failure.txt`.
+Supply every roster juror exactly once through `--reply juror=/absolute/path/reply.txt` or `--failed juror=/absolute/path/failure.txt`.
 A failure file starts with `no reply, exit <integer>`, followed by the command and last error line.
 The converter copies it as a diagnostic; it runs no command.
-Reply filenames carry no meaning. Labels in `PICK F5:` and `REASON F5:` name source labels.
+Reply filenames carry no meaning.
+Labels in `PICK F5:` and `REASON F5:` name source labels.
 Only the opening block of PICK, REASON, and blank lines supplies evidence; argument text stays quoted.
-Labels and prefixes are case sensitive. The last nonblank reply line must match the chosen sentinel.
+Labels and prefixes are case-sensitive.
+The last nonblank reply line must match the chosen sentinel.
 Missing lines, truncation, and unmatched picks remain visible, with no inferred vote.
+An authored option id followed by an end of line, `.`, `,`, `;`, `:`, or a space counts as a vote.
+Text after the separator makes the vote conditional.
 Complete `new:` proposals reuse an identical option label or receive the first unused letter from A to Z.
 
 Conversion preserves other steps and existing appendix sources, puts the exact question on every target card, and appends the full replies to the appendix.

@@ -105,16 +105,17 @@ When workers share an embedded beads store, each worker makes one issue per bd c
 For sustained concurrency, [trial upstream server mode](https://github.com/gastownhall/beads/blob/v1.0.4/docs/DOLT.md#migrating-between-backends).
 Back up first, point every worktree at the same database, and verify each worker's final notes persist.
 
-Use the binding's one-line dispatch helper when available:
-`scripts/dispatch.sh [--yolo] <bead> <effort> [extra]`. Here effort names a picker lane;
-the returned pick supplies the model, effort, and arguments. The binding maps tiers to lanes.
+Use the binding's one-line dispatch helper when available: `scripts/dispatch.sh [--yolo] [--read-only] [--force SPEC] <bead> <effort> [extra]`.
+Here effort names a picker lane; the returned pick supplies the model, effort, and arguments.
+The binding maps tiers to lanes.
+Use `--read-only` to tell the worker to commit nothing.
+Pass `--force SPEC` for the user's account or model choice.
 Pass `--yolo` only when the session itself runs without permission prompts.
-Set `ORCH_WORKTREE` to the absolute child worktree path and `ORCH_RUN_DIR` to an absolute
-excluded scratch directory in the main checkout. Set both on dispatch, result, wait, and inspect calls.
+Set `ORCH_WORKTREE` to the absolute child worktree path and `ORCH_RUN_DIR` to an absolute excluded scratch directory in the main checkout.
+Set both on dispatch, result, wait, and inspect calls.
 The helper writes `<bead>[-rN].log`, `.exit`, `.prompt`, `.pick.json`, `.command.json`, `.pid`, and `.summary` there.
 It starts one background worker and returns at once; prior attempts stay intact.
-Exit 0 means launched, not completed; exit 2 means invalid input or launch failure;
-other picker failures, including exit 3 for no admissible pick, are returned unchanged.
+Exit 0 means launched, not completed; exit 2 means invalid input or launch failure; other picker failures, including exit 3 for no admissible pick, are returned unchanged.
 Run `scripts/result.sh <bead>...` for each run's exit code and a summary of at most five lines.
 Its status uses each bead's latest attempt: 0 when all succeeded, 1 for failure or interruption, or 2 for running or missing runs.
 End the orchestrator turn after dispatch; read the result when the worker returns.
