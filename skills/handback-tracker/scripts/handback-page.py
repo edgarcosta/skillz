@@ -10,7 +10,7 @@ Render pins the local branch SHA and exact step in <state stem>.render.json.
 Pointer rechecks the local/remote branch and open/merged PRs, including other
 branches touching the same files. Merged PRs before base are already incorporated.
 Other overlaps require inspection before a new PR; push-only steps skip file lists.
-After HTML publication, save url in state, render and publish, then download the
+After HTML publication, save url in state, read responses, render and publish, then download the
 published page and pass it to `published STATE.json DOWNLOADED.html`.
 Keep .render.json, .published.json, and the rendered file beside the state.
 
@@ -18,6 +18,7 @@ Exit codes: 0 success; 2 invalid arguments, invalid state, or input/output failu
 """
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import json
@@ -1026,33 +1027,122 @@ def render_md(state):
     return "\n".join(lines) + "\n"
 
 
+def response_body(body, name, source):
+    fields = {"ticks": {"done": bool, "cmd": str}, "picks": {"option": str},
+              "notes": {"step": str, "text": str}}[name]
+    if not isinstance(body, dict):
+        raise Usage(str(source) + ": body must be an object")
+    for field, kind in fields.items():
+        if field not in body:
+            raise Usage(str(source) + ": missing " + field)
+        if type(body[field]) is not kind:
+            raise Usage(str(source) + ": invalid " + field)
+    if "at" in body and not isinstance(body["at"], str):
+        raise Usage(str(source) + ": invalid at")
+    return body
+
+
 def collection(db, name):
     folder = db / name
     if not folder.exists():
         return {}
     if not folder.is_dir():
         raise Usage(str(folder) + " must be a collection directory")
-    fields = {"ticks": {"done": bool, "cmd": str}, "picks": {"option": str},
-              "notes": {"step": str, "text": str}}[name]
     rows = {}
     for path in sorted(folder.glob("*.json")):
-        body = load(path)
-        if not isinstance(body, dict):
-            raise Usage(str(path) + ": body must be an object")
-        for field, kind in fields.items():
-            if field not in body:
-                raise Usage(str(path) + ": missing " + field)
-            if type(body[field]) is not kind:
-                raise Usage(str(path) + ": invalid " + field)
         # ArtifactData out_dir writes '~' in document ids as '@' in filenames.
-        rows[path.stem.replace("@", "~")] = body
+        rows[path.stem.replace("@", "~")] = response_body(load(path), name, path)
     return rows
 
 
-def response_rows(state, db):
-    if not db.is_dir():
-        raise Usage(str(db) + " must be a response directory")
-    ticks, picks, notes = (collection(db, name) for name in ("ticks", "picks", "notes"))
+def readback(state, path, sources, name=None, replace=False):
+    record_path = Path(path).with_suffix(".readback.json")
+    names = ("ticks", "picks", "notes")
+    responses = {key: {} for key in names}
+    read_at = {}
+    if record_path.exists():
+        previous = load(record_path)
+        if isinstance(previous.get("read_at"), dict):
+            read_at.update(previous["read_at"])
+        for row in previous["responses"]:
+            responses[row["collection"]][row["id"]] = row
+    read_names = set()
+    if len(sources) == 1 and Path(sources[0]).is_dir():
+        if name is not None:
+            raise Usage("--collection is only for JSON-lines input")
+        for key in names:
+            if (Path(sources[0]) / key).exists():
+                responses[key] = collection(Path(sources[0]), key)
+                read_names.add(key)
+    else:
+        if name is not None and len(sources) != 1:
+            raise Usage("--collection requires one JSON-lines file")
+        for source in sources:
+            key = name or Path(source).stem
+            if key not in names:
+                raise Usage(str(source) + ": name the file ticks.jsonl, picks.jsonl, or notes.jsonl, or use --collection")
+            # Only unfiltered queries can replace responses omitted after a deletion.
+            if replace and key not in read_names:
+                responses[key] = {}
+            read_names.add(key)
+            for number, line in enumerate(read_source(source).splitlines(), 1):
+                if not line.strip():
+                    continue
+                doc = json.loads(line)
+                label = "%s:%d" % (source, number)
+                if not isinstance(doc, dict) or not isinstance(doc.get("id"), str) or not doc["id"]:
+                    raise Usage(label + ": expected a document with id and data")
+                body = response_body(doc.get("data"), key, label)
+                responses[key][doc["id"]] = dict(body, updatedAt=doc.get("updatedAt"))
+    report = read_responses(state, responses)
+    stamp = datetime.now(timezone.utc).isoformat()
+    read_at.update(dict.fromkeys(sorted(read_names), stamp))
+    record = {"read_at": read_at, "responses": [
+        dict(body, collection=key, id=sid) for key, docs in responses.items() for sid, body in docs.items()]}
+    record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def check_readback(state, path):
+    if not state.get("url"):
+        return
+    record_path = Path(path).with_suffix(".readback.json")
+    if not record_path.exists():
+        raise Usage("missing readback for %s; run read before rendering" % path)
+    record = load(record_path)
+    pending = []
+    for name in ("ticks", "picks", "notes"):
+        try:
+            read_at = datetime.fromisoformat(record["read_at"][name].replace("Z", "+00:00"))
+            age = datetime.now(timezone.utc) - read_at
+        except (KeyError, TypeError, ValueError, AttributeError):
+            pending.append("%s not read: missing or invalid readback timestamp; list %s into DBDIR, "
+                           "creating DBDIR/%s when the list is empty, or pass %s.jsonl" % (name, name, name, name))
+            continue
+        if age < timedelta(0) or age > timedelta(minutes=15):
+            pending.append("%s readback is stale; read again before rendering" % name)
+    steps = {step["id"]: step for step in state["steps"]}
+    for row in record["responses"]:
+        name, sid = row["collection"], row["id"]
+        step = steps.get(row.get("step") if name == "notes" else sid, {})
+        if name == "notes":
+            if not step:
+                pending.append("note %s on removed step %s: restore the step or delete the note, "
+                               "then read notes unfiltered with --replace or a fresh DBDIR snapshot" % (sid, row["step"]))
+            elif not step.get("replies", {}).get(sid):
+                pending.append("note %s on %s: apply the response with a reply" % (sid, row["step"]))
+        elif step.get("status") == "open":
+            if name == "picks" and row.get("option") and step.get("seen_pick") != {
+                    "option": row["option"], "at": row.get("at")}:
+                pending.append("%s: apply pick %s or record seen_pick with option and at" % (sid, row["option"]))
+            elif name == "ticks" and row.get("done") is True and row.get("cmd") == command_hash(step.get("command", "")):
+                pending.append("%s: apply the matching tick and mark the command done" % sid)
+    if pending:
+        raise Usage("settle responses before rendering:\n" + "\n".join(pending))
+
+
+def response_rows(state, responses):
+    ticks, picks, notes = (responses[name] for name in ("ticks", "picks", "notes"))
     for step in sorted(state["steps"], key=lambda s: s["num"]):
         lines = []
         answered = False
@@ -1076,14 +1166,15 @@ def response_rows(state, db):
                 if pick is not None and not answered:
                     answer += " (stale option %s)" % pick
                 lines.append("%d. %s: pick %s" % (step["num"], sid, answer))
+                answered = answered and step.get("seen_pick") != {"option": pick, "at": picks.get(sid, {}).get("at")}
             for nid, note in sorted(notes.items(), key=lambda item: item[1].get("at", "")):
                 if note.get("step") == sid and nid not in step.get("replies", {}):
                     lines.append("  Unanswered note %s: %s" % (nid, note.get("text", "").replace("\n", "\n    ")))
         yield step, answered, lines
 
 
-def read_responses(state, db):
-    return "\n".join(line for _, _, lines in response_rows(state, db) for line in lines) + "\n"
+def read_responses(state, responses):
+    return "\n".join(line for _, _, lines in response_rows(state, responses) for line in lines) + "\n"
 
 
 def convert_jury(state, args):
@@ -1486,6 +1577,8 @@ def main():
     render = subs.add_parser("render", help="render HTML, or Markdown with --md", description=(
         'Check stable ids and numbers against <state stem>.numbers.json beside the state, '
         'then save cumulative number reservations there after a successful render. '
+        'Published states with url require ticks, picks, and notes readbacks no older than 15 minutes and all responses applied. '
+        'Run read immediately before render; exit 2 lists responses to apply or asks for a new read. '
         'Every open decision needs scope single or set. A set needs items [{id, description}]: '
         'unique nonempty string ids and nonempty descriptions, shown openly before choices. '
         'Optional expected_count must be an integer equal to items length; displayed totals use that length. '
@@ -1502,9 +1595,19 @@ def main():
     published = subs.add_parser("published", help="record an HTML publication from its downloaded page")
     published.add_argument("state")
     published.add_argument("page", help="HTML read back from the published page")
-    read = subs.add_parser("read", help="report done commands, current ticks, decision picks and unanswered notes")
+    read = subs.add_parser("read", help="save readback and report commands, picks, and unanswered notes", description=(
+        'Save per-collection UTC read_at and responses in <state stem>.readback.json beside the state. '
+        'DBDIR replaces each present collection; create empty collection directories after empty list results. '
+        'JSON-lines files merge incremental query output (id, data, updatedAt); --replace uses unfiltered queries. '
+        'Render requires open commands with matching ticks to be done, decisions with picks to be done with '
+        'an answer or carry seen_pick {option, at}, and notes to have replies.'))
     read.add_argument("state")
-    read.add_argument("dbdir", metavar="DBDIR")
+    read.add_argument("sources", nargs="+", metavar="SOURCE",
+                      help="DBDIR, or JSON-lines files named ticks.jsonl, picks.jsonl, and notes.jsonl")
+    read.add_argument("--collection", choices=("ticks", "picks", "notes"),
+                      help="collection for a single JSON-lines file; incremental reads retain earlier responses")
+    read.add_argument("--replace", action="store_true",
+                      help="replace supplied collections from unfiltered queries, including deletions")
     jury = subs.add_parser("jury", help="convert jury replies into a draft state", description=(
         'Populate roster-only decisions from the opening PICK/REASON block. '
         'Use jury.label for source labels, or null for one bare question. '
@@ -1535,12 +1638,17 @@ def main():
             publication(state, args.state, args.page)
             return 0
         if args.action == "read":
-            print(read_responses(state, Path(args.dbdir)), end="")
+            print(readback(state, args.state, args.sources, args.collection, args.replace), end="")
         else:
+            check_readback(state, args.state)
             if args.responses is not None:
                 if not args.responses.strip():
                     raise Usage("--responses must name a response directory")
-                unsettled = [step["id"] for step, answered, _ in response_rows(state, Path(args.responses))
+                db = Path(args.responses)
+                if not db.is_dir():
+                    raise Usage(str(db) + " must be a response directory")
+                responses = {name: collection(db, name) for name in ("ticks", "picks", "notes")}
+                unsettled = [step["id"] for step, answered, _ in response_rows(state, responses)
                              if step["status"] == "open" and answered]
                 if unsettled:
                     raise Usage("settle responses before rendering: " + ", ".join(unsettled))

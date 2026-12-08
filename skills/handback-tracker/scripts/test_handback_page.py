@@ -1,4 +1,6 @@
 import copy
+from datetime import datetime, timedelta, timezone
+import hashlib
 from html import escape
 from html.parser import HTMLParser
 import importlib.util
@@ -1100,6 +1102,258 @@ class ReadResponsesTest(unittest.TestCase):
                              "74. ordinary: pick B\n")
 
 
+class ReadbackGateCLI(unittest.TestCase):
+    def setUp(self):
+        scratch = SCRIPT.parents[4] / "_worktrees"
+        scratch.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name)
+        self.source = self.work / "state.json"
+        self.output = self.work / "page.html"
+        self.record = self.source.with_suffix(".readback.json")
+        self.db = self.work / "db"
+        self.db.mkdir()
+        self.state = dict(title="Host setup", goal="Configure the host.", now="Choose a host.",
+                          updated="2026-12-08", url="https://example.com/tracker", after=[], sessions=[],
+                          done=[], side_notes=[], steps=[
+            dict(id="configure", num=1, kind="command", status="open", priority="medium",
+                 title="Configure the host", where="Host shell", why="Write the settings.",
+                 success="The settings exist.", command="echo configure"),
+            dict(id="host", num=2, kind="decision", status="open", priority="medium", scope="single",
+                 title="Choose a host", recommendation="Use the local host.",
+                 direct=dict(reason="intent", text="Only you can choose your preferred host."),
+                 options=[dict(id="A", label="Local host"), dict(id="B", label="Server")])])
+
+    def cli(self, action, *args):
+        self.source.write_text(json.dumps(self.state))
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), action, str(self.source), *map(str, args)],
+                              capture_output=True, text=True)
+
+    def render(self, code):
+        self.output.write_text("Previous page")
+        result = self.cli("render", "-o", self.output)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if code:
+            self.assertEqual(self.output.read_text(), "Previous page")
+            self.assertFalse(self.source.with_suffix(".render.json").exists())
+            self.assertFalse(self.source.with_suffix(".numbers.json").exists())
+        return result
+
+    def read(self, collection=None, body=None):
+        for name in ("ticks", "picks", "notes"):
+            (self.db / name).mkdir(exist_ok=True)
+        if collection:
+            folder = self.db / collection
+            folder.mkdir(exist_ok=True)
+            (folder / "response.json").write_text(json.dumps(body))
+        result = self.cli("read", self.db)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_published_tracker_requires_recent_readback_and_first_publish_is_exempt(self):
+        self.assertIn("read", self.render(2).stderr)
+        self.state.pop("url")
+        self.render(0)
+        self.state["url"] = "https://example.com/tracker"
+        self.read()
+        self.render(0)
+
+    def test_stale_readback_requires_a_new_read(self):
+        old = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+        record = dict(read_at=dict.fromkeys(("ticks", "picks", "notes"), old), responses=[])
+        self.record.write_text(json.dumps(record))
+        self.assertIn("read again", self.render(2).stderr)
+        self.read()
+        self.render(0)
+
+    def test_ticks_only_read_cannot_cover_a_waiting_pick(self):
+        (self.db / "picks").mkdir()
+        (self.db / "picks" / "host.json").write_text(json.dumps(dict(option="A", at="2026-12-08T05:00:00Z")))
+        export = self.work / "ticks-only"
+        (export / "ticks").mkdir(parents=True)
+        ticks = self.work / "ticks.jsonl"
+        ticks.write_text("")
+        for source in (export, ticks):
+            with self.subTest(source=source.name):
+                result = self.cli("read", source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                message = self.render(2).stderr
+                self.assertIn("picks", message)
+                self.assertIn("notes", message)
+        self.read()
+        self.assertIn("host: apply pick A", self.render(2).stderr)
+        self.state["steps"][1].update(status="done", answer="Use the local host.")
+        self.render(0)
+
+    def test_reading_ticks_does_not_refresh_other_collections(self):
+        self.read()
+        record = json.loads(self.record.read_text()) if self.record.exists() else dict(responses=[])
+        old = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+        record["read_at"] = dict.fromkeys(("ticks", "picks", "notes"), datetime.now(timezone.utc).isoformat())
+        record["read_at"]["picks"] = old
+        self.record.write_text(json.dumps(record))
+        ticks = self.work / "ticks.jsonl"
+        ticks.write_text("")
+        result = self.cli("read", ticks)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("picks", self.render(2).stderr)
+        self.assertEqual(json.loads(self.record.read_text())["read_at"]["picks"], old)
+        self.read()
+        self.render(0)
+
+    def test_pick_must_be_settled_or_acknowledged_with_its_timestamp(self):
+        self.state["steps"][1]["id"] = "response"
+        pick = dict(option="A", at="2026-12-08T05:00:00Z")
+        self.read("picks", pick)
+        self.assertIn("response", self.render(2).stderr)
+        self.state["steps"][1]["seen_pick"] = dict(pick, at="2026-12-07T05:00:00Z")
+        self.render(2)
+        self.state["steps"][1]["seen_pick"] = pick
+        self.render(0)
+        result = self.cli("render", "-o", self.output, "--responses", self.db)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.state["steps"][1].update(status="done", answer="Use the local host.")
+        self.state["steps"][1].pop("seen_pick")
+        self.render(0)
+
+    def test_matching_tick_blocks_until_command_is_done(self):
+        self.state["steps"][0]["id"] = "response"
+        tick = dict(done=True, cmd="old command", at="2026-12-08T05:00:00Z")
+        self.read("ticks", tick)
+        self.render(0)
+        for suffix in (".render.json", ".numbers.json"):
+            self.source.with_suffix(suffix).unlink()
+        tick["cmd"] = hashlib.sha256(b"echo configure").hexdigest()
+        self.read("ticks", tick)
+        self.assertIn("response", self.render(2).stderr)
+        self.state["steps"][0].update(status="done", result="Settings saved.")
+        self.render(0)
+
+    def test_unanswered_note_blocks_even_on_a_finished_card(self):
+        self.state["steps"][1].update(status="done", answer="Use the local host.")
+        self.read("notes", dict(step="host", text="Does it work offline?", at="2026-12-08T05:00:00Z"))
+        self.assertIn("response", self.render(2).stderr)
+        self.state["steps"][1]["replies"] = dict(response="Yes, it works offline.")
+        self.render(0)
+
+    def test_note_on_removed_step_names_a_possible_recovery(self):
+        self.read("notes", dict(step="host", text="Does it work offline?", at="2026-12-08T05:00:00Z"))
+        step = self.state["steps"].pop()
+        message = self.render(2).stderr
+        self.assertIn("restore the step or delete the note", message)
+        self.assertIn("unfiltered", message)
+        self.assertIn("--replace", message)
+        self.assertIn("fresh DBDIR", message)
+        (self.db / "notes" / "response.json").unlink()
+        notes = self.work / "notes.jsonl"
+        notes.write_text("")
+        result = self.cli("read", notes)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.render(2)
+        result = self.cli("read", notes, "--replace")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.render(0)
+        for suffix in (".render.json", ".numbers.json"):
+            self.source.with_suffix(suffix).unlink()
+        self.read("notes", dict(step="host", text="Does it work offline?", at="2026-12-08T05:00:00Z"))
+        self.state["steps"].append(dict(step, replies=dict(response="Yes.")))
+        self.render(0)
+
+    def test_missing_empty_collection_explains_directory_and_json_lines_recovery(self):
+        for name in ("ticks", "picks"):
+            (self.db / name).mkdir()
+        for recovery in ("directory", "json-lines"):
+            with self.subTest(recovery=recovery):
+                for _ in range(2):
+                    result = self.cli("read", self.db)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    message = self.render(2).stderr
+                    self.assertIn("notes not read", message)
+                    self.assertIn("DBDIR/notes", message)
+                    self.assertIn("empty", message)
+                    self.assertIn("notes.jsonl", message)
+                if recovery == "directory":
+                    (self.db / "notes").mkdir()
+                    result = self.cli("read", self.db)
+                else:
+                    notes = self.work / "notes.jsonl"
+                    notes.write_text("")
+                    result = self.cli("read", notes)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.render(0)
+                for suffix in (".render.json", ".numbers.json", ".readback.json"):
+                    self.source.with_suffix(suffix).unlink()
+                if recovery == "directory":
+                    (self.db / "notes").rmdir()
+
+    def test_replace_read_clears_a_deleted_tick_for_a_rerun(self):
+        tick = dict(done=True, cmd=hashlib.sha256(b"echo configure").hexdigest(), at="2026-12-08T05:00:00Z")
+        for directory in (False, True):
+            with self.subTest(directory=directory):
+                files = []
+                for name in ("ticks", "picks", "notes"):
+                    path = self.work / (name + ".jsonl")
+                    path.write_text(json.dumps(dict(id="configure", data=tick)) + "\n" if name == "ticks" else "")
+                    files.append(path)
+                result = self.cli("read", *files)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("mark the command done", self.render(2).stderr)
+                files[0].write_text("")
+                result = self.cli("read", files[0])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.render(2)
+                if directory:
+                    self.read()
+                else:
+                    result = self.cli("read", files[0], "--replace")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.render(0)
+                for suffix in (".render.json", ".numbers.json"):
+                    self.source.with_suffix(suffix).unlink()
+
+    def test_json_lines_merge_collections_and_keep_unapplied_responses(self):
+        stamp = "2026-12-08T05:00:00Z"
+        docs = dict(picks=dict(id="host", data=dict(option="A", at=stamp), updatedAt=stamp),
+                    ticks=dict(id="configure", data=dict(done=True, cmd=hashlib.sha256(b"echo configure").hexdigest(),
+                                                        at=stamp), updatedAt=stamp),
+                    notes=dict(id="question", data=dict(step="host", text="Offline?", at=stamp), updatedAt=stamp))
+        files = []
+        for name, doc in docs.items():
+            path = self.work / (name + ".jsonl")
+            path.write_text(json.dumps(doc) + "\n")
+            files.append(path)
+        before = datetime.now(timezone.utc)
+        result = self.cli("read", *files)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads(self.record.read_text())
+        for name in docs:
+            self.assertGreaterEqual(datetime.fromisoformat(record["read_at"][name].replace("Z", "+00:00")), before)
+        self.assertEqual(record["responses"], [dict(doc["data"], collection=name, id=doc["id"], updatedAt=stamp)
+                                               for name, doc in sorted(docs.items(), key=lambda item:
+                                                   ("ticks", "picks", "notes").index(item[0]))])
+        self.assertIn("host: pick A", result.stdout)
+        self.assertIn("configure: ticked", result.stdout)
+        self.assertIn("Unanswered note question: Offline?", result.stdout)
+        message = self.render(2).stderr
+        for item in ("host", "configure", "question"):
+            self.assertIn(item, message)
+        empty = self.work / "query.jsonl"
+        changed = dict(id="host", data=dict(option="B", at="2026-12-08T06:00:00Z"), updatedAt=stamp)
+        empty.write_text(json.dumps(changed) + "\n")
+        result = self.cli("read", empty, "--collection", "picks")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("host: pick B", result.stdout)
+        empty.write_text("")
+        result = self.cli("read", empty, "--collection", "picks")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.render(2)
+        self.state["steps"][0].update(status="done", result="Settings saved.")
+        self.state["steps"][1].update(status="done", answer="Use the local host.", replies=dict(question="Yes."))
+        self.render(0)
+        self.assertEqual(len(json.loads(self.record.read_text())["responses"]), 3)
+
+
 class CommandPointerCLI(unittest.TestCase):
     def setUp(self):
         scratch = SCRIPT.resolve().parents[4] / "_worktrees/tmp"
@@ -1271,6 +1525,8 @@ class CommandPointerCLI(unittest.TestCase):
         self.cli("pointer", "push")
 
     def test_render_reports_command_format_before_missing_targets(self):
+        self.git("init", "-b", "fix/demo")
+        self.git("remote", "add", "origin", "git@github.com:example/project.git")
         self.step["command"] = "git push origin fix/demo\ngh pr create -R example/project"
         self.assertIn("joined-paste", self.render(code=2).stderr)
 
@@ -1365,6 +1621,11 @@ class CommandPointerCLI(unittest.TestCase):
     def test_html_pointer_needs_matching_publication(self):
         self.live_branch()
         self.state["url"] = "https://example.com/tracker"
+        responses = self.work / "responses"
+        responses.mkdir()
+        for name in ("ticks", "picks", "notes"):
+            (responses / name).mkdir()
+        self.cli("read", responses)
         self.render(md=False)
         self.assertIn("publication", self.cli("pointer", "push", code=2).stderr)
         published = self.work / "published.html"

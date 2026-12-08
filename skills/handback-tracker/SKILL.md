@@ -231,16 +231,20 @@ A chat message starts the readback even when it concerns something else; there i
    ids, or `null` for after items without an id.
    For a Markdown tracker, recover from its `.md` file and the state path recorded on the
    bead. A rebuilt numbers file cannot restore reservations for removed steps.
-2. Before changing an existing state, read the responses as described below. Write
-   `STATE.json` using the fields above. Edit only the source JSON; render the page with:
+2. Read the responses as described below, then write `STATE.json` using the fields above.
+   Run `read` immediately before `render`, every time, and edit only the source JSON:
 
    ```bash
-   python3 -B <this directory>/scripts/handback-page.py render STATE.json -o PAGE.html --responses DBDIR
+   python3 -B <this directory>/scripts/handback-page.py read STATE.json DBDIR
+   python3 -B <this directory>/scripts/handback-page.py render STATE.json -o PAGE.html
    ```
 
-   Use the readback's `DBDIR`; for the first publish, create an empty directory.
-   Render exits 2 and lists open steps with current picks or ticks; settle them before rendering.
-   For a pick needing clarification, preserve its choice in `context`, delete its `picks` document as for ticks below, and read again.
+   For the first publish, create an empty `DBDIR`.
+   `read` saves each collection's UTC read time and responses in `<state stem>.readback.json` beside the state.
+   For a published state with `url`, render's exit 2 lists missing or stale readback and responses to apply.
+   Apply the listed responses, or read again when requested, then rerun `read` and `render`.
+   For a pick needing clarification, set the card's `seen_pick` to `{"option":"CHOICE","at":"PICK_TIMESTAMP"}` from the readback.
+   This acknowledges that exact pick while keeping the card open for clarification.
    Render checks and saves `<state stem>.numbers.json` beside the state file automatically.
    Keep this sidecar with the state across sessions; it reserves numbers even for removed steps.
 3. Publish `PAGE.html` with the Artifact tool, explicitly declaring `capabilities: {db:{}}`.
@@ -256,13 +260,12 @@ A chat message starts the readback even when it concerns something else; there i
    With no goal, give `Handback: URL; state: ABSOLUTE_PATH` for a task or
    `Decision review: URL; state: ABSOLUTE_PATH` for a review in chat.
    Hand the user the page link and the one next action.
-4. At the start of every user turn that will message the user, make the three response lists
-   below your first tool calls, before other work or a reply. Act on new picks, ticks, and notes first.
-   Read again before every republish. This is once per user turn, plus republish checks;
-   **never watch or poll the page.** Use ArtifactData action
-   `list` (older harnesses: Artifact action `read_db` with `db_op: "list"`).
-   Use a fresh `DBDIR` for each readback. Make these three calls, replacing `URL` with the
-   saved artifact URL and `DBDIR` with the absolute directory path:
+4. At the start of every user turn that will message the user, make the three response lists below your first tool calls, before other work or a reply.
+   Act on new picks, ticks, and notes first.
+   Read once per user turn and immediately before each render; **never watch or poll the page.**
+   Use ArtifactData action `list` (older harnesses: Artifact action `read_db` with `db_op: "list"`).
+   Use a fresh `DBDIR` for each readback.
+   Make these three calls, replacing `URL` with the saved artifact URL and `DBDIR` with the absolute directory path:
 
    ```json
    {"action":"list","url":"URL","collection":"ticks","out_dir":"DBDIR","query":{"limit":1000}}
@@ -270,17 +273,36 @@ A chat message starts the readback even when it concerns something else; there i
    {"action":"list","url":"URL","collection":"notes","out_dir":"DBDIR","query":{"limit":1000}}
    ```
 
-   When a collection returns `next_cursor`, repeat its call with that cursor until no
-   `next_cursor` remains. The files are `DBDIR/<collection>/<doc-id>.json`, each holding
-   the document body; a missing collection directory is empty. Then run:
+   When a collection returns `next_cursor`, repeat its call with that cursor until no `next_cursor` remains.
+   The files are `DBDIR/<collection>/<doc-id>.json`, each holding the document body.
+   After an empty list result, create that collection's empty directory in `DBDIR`.
+   A missing directory leaves that collection's saved responses and read time unchanged.
+   Then run:
 
    ```bash
    python3 -B <this directory>/scripts/handback-page.py read STATE.json DBDIR
    ```
 
-   Act on this report of current ticks, decision picks and unanswered notes. A tick confirms
-   the current command was run. Judge success from its `tee` log, or the live remote state
-   for push or PR steps, before marking it done.
+   With the artifact database query tool, save its JSON lines (`id`, `data`, and `updatedAt`) in one file per collection.
+   Query each collection for `at` newer than its own timestamp in the saved `read_at` map minus 10 minutes, such as `read_at.picks` minus 10 minutes.
+   This overlap covers the gap between querying and saving the read time, and browser clock lag within that window.
+   Without a timestamp for that collection, query all its responses.
+   Name the files `ticks.jsonl`, `picks.jsonl`, and `notes.jsonl`, then pass all three to `read`:
+
+   ```bash
+   python3 -B <this directory>/scripts/handback-page.py read STATE.json ticks.jsonl picks.jsonl notes.jsonl
+   ```
+
+   For a differently named file, run `read STATE.json QUERY.jsonl --collection picks` (or `ticks` or `notes`).
+   JSON-lines reads merge responses into the saved record, retaining earlier responses omitted by incremental queries.
+   Use `read --replace` only with unfiltered query results; it replaces each supplied collection, including deletions.
+   A `DBDIR` read replaces each collection whose directory is present, including deletions.
+   Render requires all three collections read within 15 minutes; reading one leaves the other read times unchanged.
+   Keep the readback sidecar with the state across sessions.
+
+   Act on this report of current ticks, decision picks, and unanswered notes.
+   A tick confirms the current command was run.
+   Judge success from its `tee` log, or the live remote state for push or PR steps, before marking it done.
    Read both before asking the user anything; they never need to paste output.
    Command failures and surprises belong in chat.
    To ask for a re-run of an unchanged command, delete its `ticks` document with ArtifactData:
@@ -290,12 +312,15 @@ A chat message starts the readback even when it concerns something else; there i
    ```
 
    Replace `VERSION` with the tick's version from the ticks `list` result.
-   With `out_dir`, that result reports each document's id and version. Drop `if_version` only if the tool
-   says it is not accepted in this session. Older harnesses use Artifact:
+   With `out_dir`, that result reports each document's id and version.
+   Drop `if_version` only if the tool says it is not accepted in this session.
+   Older harnesses use Artifact:
 
    ```json
    {"action":"write_db","db_op":"delete","url":"URL","collection":"ticks","doc_id":"STEP_ID","if_version":VERSION}
    ```
+
+   After deleting a tick or note, read that collection unfiltered with `--replace` or a fresh `DBDIR` snapshot before rendering.
 5. Copy each answered note from `read` into `notes[id]` and answer through `replies[id]`.
    Leave a decision open until the user picks an option or confirms your reading of their note.
    Follow `jury` for current-record checks, recording and correction approval.

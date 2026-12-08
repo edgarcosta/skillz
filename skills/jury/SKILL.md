@@ -22,7 +22,11 @@ A question with one right answer gets no jury. A fact, a measurement, or somethi
 
 ## The panel
 
-Jurors are independent and blind to each other. Each runs in its own process, sees the question and nothing else, and never sees another juror's reply. The panel spans more than one model family, by default two jurors from each of two families, so a question gets two reads per family and a disagreement between families is visible rather than averaged away.
+Jurors are independent and blind to each other.
+Each runs in its own process, sees the question and nothing else, and never sees another juror's reply.
+The panel spans more than one model family, by default two distinct models from each of two families, so a disagreement between families is visible.
+Every seat must use a different model, and the same question must never be sent to the same model twice.
+If fewer distinct models are available than seats, run fewer seats rather than repeat a model.
 
 If `local.md` exists next to this file, it names the jurors and the command that dispatches them, and is authoritative. If it does not, take the roster from the user; with no roster, use the dispatching-agents skill to reach the top tier of two families. With no binding, no roster and no second family in reach, report the missing capability and stop, because one model answering alone is not a jury.
 
