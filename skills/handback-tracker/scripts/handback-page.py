@@ -156,8 +156,19 @@ def validate(state, render=False):
         sid = step.get("id")
         if sid is None:
             raise Usage("step id must be a db document id")
-        if "priority" in step and (type(step["priority"]) is not int or step["priority"] < 1):
-            raise Usage("step priority must be a positive integer: " + sid)
+        if "priority" in step:
+            priority = step["priority"]
+            if type(priority) is int and priority > 0:
+                step["priority"] = "high" if priority == 1 else "medium" if priority <= 3 else "low"
+            elif not isinstance(priority, str) or priority not in ("high", "medium", "low"):
+                raise Usage("step priority must be high, medium, or low: " + sid)
+        if render and step.get("status") == "open":
+            if "priority" not in step:
+                raise Usage("open step missing priority: " + sid)
+            reason = step.get("priority_reason")
+            if step["priority"] == "high" and (not isinstance(reason, str) or not reason.strip() or
+                                                reason.splitlines() != [reason]):
+                raise Usage("high step needs a one-line priority_reason: " + sid)
         if step.get("kind") not in ("command", "decision") or step.get("status") not in ("open", "done"):
             raise Usage("invalid kind or status for " + sid)
         if not isinstance(step.get("title"), str) or not step["title"].strip():
@@ -368,6 +379,8 @@ def validate_reference_links(state):
     fields(state, ("title", "goal", "now", "updated", "done", "side_notes"), "state")
     for index, step in enumerate(state["steps"]):
         path = "state.steps[%d]" % index
+        if step["status"] == "open" and step.get("priority") == "high":
+            fields(step, ("priority_reason",), path)
         fields(step, ("title", "where", "why", "success", "time") if step["kind"] == "command" else
                ("title", "context", "recommendation", "ruling", "built"), path)
         if step["status"] == "done":
@@ -560,10 +573,12 @@ def prose_md(value, text, label=""):
 
 
 def ordered_steps(state, status):
-    steps = sorted((s for s in state["steps"] if s["status"] == status), key=lambda s: s["num"])
-    if status == "open":
-        steps.sort(key=lambda s: s.get("priority", float("inf")))
-    return steps
+    return sorted((s for s in state["steps"] if s["status"] == status),
+                  key=priority_key if status == "open" else lambda s: s["num"])
+
+
+def priority_key(step):
+    return ("high", "medium", "low").index(step["priority"]), not waiting(step), step["num"]
 
 
 def jury_rows(step):
@@ -731,24 +746,23 @@ def jury_html(step, text):
 
 
 def open_entries(state):
-    # Waiting decisions come first; a group with members in both classes is shown once in each.
-    headed = False
-    for held in (True, False):
-        steps = [step for step in ordered_steps(state, "open") if waiting(step) == held]
-        grouped = set()
-        for group in state.get("groups", []):
-            members = [step for step in steps if step["id"] in group["steps"]]
-            if members:
-                headed = True
-                yield group["title"], min(step["num"] for step in members), None
-                for step in members:
-                    yield None, step["num"], step
-                    grouped.add(step["id"])
-        ungrouped = sorted((step for step in steps if step["id"] not in grouped), key=lambda step: step["num"])
-        if headed and ungrouped:
-            yield "Other steps", ungrouped[0]["num"], None
-        for step in ungrouped:
+    steps = ordered_steps(state, "open")
+    units, grouped = [], set()
+    for group in state.get("groups", []):
+        members = [step for step in steps if step["id"] in group["steps"]]
+        if members:
+            units.append((group["title"], members))
+            grouped.update(step["id"] for step in members)
+    units.extend((None, [step]) for step in steps if step["id"] not in grouped)
+    previous_group = True
+    for title, members in sorted(units, key=lambda unit: priority_key(unit[1][0])):
+        if title:
+            yield title, min(step["num"] for step in members), None
+        elif grouped and previous_group:
+            yield "Other steps", members[0]["num"], None
+        for step in members:
             yield None, step["num"], step
+        previous_group = title is not None
 
 
 def fence_for(text, minimum=3):
@@ -868,6 +882,11 @@ def step_html(step, text):
     if finished:
         result = step["result"] if step["kind"] == "command" else step["answer"]
         body = '<p>%s</p>' % text(result) + body
+    else:
+        priority = '<p><strong>Priority:</strong> %s</p>' % esc(step["priority"])
+        if step["priority"] == "high":
+            priority += prose_html(step["priority_reason"], text, "Why high")
+        body = priority + body
     return head + '<div class="step-body">' + body + '</div></details>'
 
 
@@ -964,6 +983,9 @@ def render_md(state):
             lines += ["### " + text(title), ""]
             continue
         lines += ["%s %d. %s" % (heading, step["num"], text(step["title"])), ""]
+        lines += ["Priority: " + step["priority"], ""]
+        if step["priority"] == "high":
+            lines += [prose_md(step["priority_reason"], text, "Why high"), ""]
         if step["kind"] == "command":
             for field, label in (("where", "Where"), ("why", "Why"), ("success", "Success"), ("time", "Time")):
                 if step.get(field):

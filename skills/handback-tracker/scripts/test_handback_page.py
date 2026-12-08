@@ -48,7 +48,7 @@ class OptionLines(HTMLParser):
 class ShortDecisionsTest(unittest.TestCase):
     def render(self, updates, markdown=False):
         step = {
-            "id": "release-choice", "num": 7, "kind": "decision", "status": "open", "scope": "single",
+            "id": "release-choice", "num": 7, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "direct": {"reason": "action", "text": "Starting the release uses your approval."},
             "title": "Start the ready work?", "context": "The release is waiting. Start ready work or wait? Waiting keeps that work idle.",
             "recommendation": "Start ready work. Waiting delays it.",
@@ -190,7 +190,7 @@ class ShortDecisionsTest(unittest.TestCase):
         proposal = "Start the two smallest fixes now and hold the third until the release approval lands"
         state = {"title": "Release tracker", "goal": "Finish release", "now": "Review choices",
                  "updated": "2026-12-03", "after": [], "sessions": [], "done": [], "side_notes": [],
-                 "steps": [{"id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
+                 "steps": [{"id": "choice", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
                             "title": "Start ready work?", "recommendation": "Start ready work.",
                             "options": [{"id": "A", "label": "Start ready work"}],
                             "jury": {"lines": [{"juror": "blue", "model": "reviewer"}]}}]}
@@ -243,23 +243,23 @@ class ShortDecisionsTest(unittest.TestCase):
 
 
 class FinishedCardsTest(unittest.TestCase):
-    def test_open_actions_appear_first_in_number_order(self):
+    def test_open_actions_appear_first_in_priority_order(self):
         decision = {
-            "id": "choice", "num": 4, "kind": "decision", "status": "open", "scope": "single",
+            "id": "choice", "num": 4, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path", "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
         }
         jury = copy.deepcopy(decision)
-        jury.update(id="jury", num=3, title="Review the ruling", priority=1)
+        jury.update(id="jury", num=3, title="Review the ruling", priority="high", priority_reason="Release blocked.")
         jury["jury"] = {"lines": [{
             "juror": "amber", "model": "reviewer", "pick": "PICK jury: A",
             "reason": "REASON jury: Shortest path",
         }]}
         command = {
-            "id": "run", "num": 2, "kind": "command", "status": "open",
+            "id": "run", "num": 2, "kind": "command", "status": "open", "priority": "medium",
             "title": "Run a command", "where": "Local shell", "why": "Produce output",
-            "success": "Output exists", "command": "echo output", "priority": 2,
+            "success": "Output exists", "command": "echo output",
         }
         finished = copy.deepcopy(decision)
         finished.update(id="settled", num=1, status="done", answer="Confirmed A")
@@ -287,16 +287,16 @@ class FinishedCardsTest(unittest.TestCase):
                                          "## Needs you")
                         first = content.split("## Needs you\n", 1)[1].split("## After that", 1)[0]
                         self.assertEqual([line.split(". ", 1)[0].lstrip("# ") for line in first.splitlines()
-                                          if line.startswith("### ")], ["2", "3", "4"])
+                                          if line.startswith("### ")], ["3", "2", "4"])
                         self.assertIn("Reply in chat with the step number", first)
                         self.assertIn("- Step 5: You: Run the next command", content)
                     else:
                         self.assertIn('<section><h2>Needs you</h2>', content)
                         first = content.split('<section><h2>Needs you</h2>', 1)[1].split('</section>', 1)[0]
                         cards = [part.split('"', 1)[0] for part in first.split('data-step="')[1:]]
-                        self.assertEqual(cards, ["run", "jury", "choice"])
+                        self.assertEqual(cards, ["jury", "run", "choice"])
                         self.assertEqual([part.split('"', 1)[0] for part in first.split('data-num="')[1:]],
-                                         ["2", "3", "4"])
+                                         ["3", "2", "4"])
                         self.assertEqual(first.count('data-option="A"'), 2)
                         self.assertEqual(first.count('class="tick"'), 1)
                         self.assertEqual(content.count('<li value="5" data-num="5">'), 1)
@@ -304,15 +304,15 @@ class FinishedCardsTest(unittest.TestCase):
                     self.assertEqual(content.count('1. Choose a path'), 1)
                     self.assertEqual(json.loads(source.read_text(encoding="utf-8")), state)
 
-    def test_open_groups_follow_state_order_before_ungrouped_steps(self):
+    def test_open_groups_and_ungrouped_steps_follow_priority_order(self):
         steps = [{
-            "id": str(num), "num": num, "kind": "decision", "status": "open", "scope": "single",
+            "id": str(num), "num": num, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose path %d" % num, "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
         } for num in range(1, 8)]
-        steps[1]["priority"] = 1
-        steps[6]["priority"] = 1
+        steps[1].update(priority="high", priority_reason="Deadline today.")
+        steps[6].update(priority="high", priority_reason="Deadline today.")
         steps[4].update(status="done", answer="Confirmed A")
         state = {
             "title": "Release tracker", "goal": "Finish release", "now": "Review steps",
@@ -346,8 +346,8 @@ class FinishedCardsTest(unittest.TestCase):
                         numbers = [part.split('"', 1)[0] for part in first.split('data-step="')[1:]]
                         headings = [part.split('>', 1)[1].split('</h3>', 1)[0]
                                     for part in first.split('<h3 ')[1:]]
-                    self.assertEqual(numbers, ["7", "6", "3", "4", "1", "2"])
-                    self.assertEqual(headings, ["Questions for you", "Review choices", "Other steps"])
+                    self.assertEqual(numbers, ["2", "7", "6", "1", "3", "4"])
+                    self.assertEqual(headings, ["Other steps", "Questions for you", "Other steps", "Review choices"])
                     self.assertNotIn("Finished choices", first)
                     self.assertEqual(json.loads(source.read_text(encoding="utf-8")), state)
 
@@ -375,7 +375,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_options_show_stored_support_and_keep_full_evidence_below(self):
         step = {
-            "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
+            "id": "choice", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "title": "Choose a path", "recommendation": "Use B: Keep the bounded search.",
             "options": [{"id": oid, "label": label} for oid, label in
                         [("A", "First path"), ("B", "Second path"), ("C", "Third path")]],
@@ -427,7 +427,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_recommendation_markers_belong_to_the_named_option(self):
         step = {
-            "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
+            "id": "choice", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path",
             "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
@@ -461,7 +461,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_jury_options_recover_punctuated_picks_and_conditions(self):
         step = {
-            "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
+            "id": "choice", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "title": "Choose a path", "recommendation": "Panel majority: C, 4 of 4",
             "options": [{"id": "A", "label": "First path"}, {"id": "C", "label": "Third path"}],
             "jury": {"label": None, "lines": [
@@ -501,7 +501,7 @@ class FinishedCardsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             directory = Path(directory)
             step = {
-                "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
+                "id": "choice", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
                 "title": "Choose a path", "recommendation": "A",
                 "options": [{"id": "A", "label": "First path"}],
                 "jury": {"label": None, "lines": [{"juror": "Sol", "model": "reviewer"}]},
@@ -594,7 +594,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_open_cards_stay_expanded(self):
         step = {
-            "id": "pending", "num": 1, "kind": "decision", "status": "open", "scope": "single",
+            "id": "pending", "num": 1, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path", "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
@@ -630,10 +630,10 @@ class NamedReferencesTest(unittest.TestCase):
         state = {
             "title": references[0][0], "goal": references[1][0], "now": references[2][0],
             "updated": "2026-12-03", "steps": [
-                {"id": "publish", "num": 1, "kind": "command", "status": "open",
+                {"id": "publish", "num": 1, "kind": "command", "status": "open", "priority": "medium",
                  "title": references[3][0], "where": references[4][0], "why": references[5][0],
                  "success": references[6][0], "command": "echo 'PR 9001'"},
-                {"id": "review", "num": 2, "kind": "decision", "status": "open", "scope": "single",
+                {"id": "review", "num": 2, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
                  "direct": {"reason": "action", "text": "Accepting the fix uses your approval."},
                  "title": "Review the fix", "context": references[7][0],
                  "recommendation": "Use A", "options": [{"id": "A", "label": "Accept"}]},
@@ -738,7 +738,7 @@ class PreviewsTest(unittest.TestCase):
             body = Path(directory) / "pr-body.md"
             body.write_text(self.BODY, encoding="utf-8")
             step = {
-                "id": "post", "num": 1, "kind": "command", "status": "open",
+                "id": "post", "num": 1, "kind": "command", "status": "open", "priority": "medium",
                 "title": "Open the pull request", "where": "Local shell", "why": "Publish the fix",
                 "success": "The pull request exists", "command": "gh pr create --body-file " + str(body),
                 "previews": [{"title": "PR body", "path": path or str(body)}],
@@ -788,7 +788,7 @@ class PostingPreviewsTest(unittest.TestCase):
             other = work / "other.md"
             body.write_text("The proposed body.\n", encoding="utf-8")
             other.write_text("An unrelated draft.\n", encoding="utf-8")
-            step = {"id": "post", "num": 1, "kind": "command", "status": "open",
+            step = {"id": "post", "num": 1, "kind": "command", "status": "open", "priority": "medium",
                     "title": "Post the draft", "where": "Local shell", "why": "Publish local-only fix/x from /repo",
                     "success": "The draft is posted",
                     "command": command.replace("DIRECTORY", str(work)).replace("BODY", str(body)).replace("RELATIVE", str(body.relative_to(Path.home())))}
@@ -909,7 +909,7 @@ class PostingPreviewsTest(unittest.TestCase):
 class WaitingDecisionsTest(unittest.TestCase):
     def card(self, sid, num, ruling, **extra):
         step = {
-            "id": sid, "num": num, "kind": "decision", "status": "open", "scope": "single",
+            "id": sid, "num": num, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
             "title": "Choose path " + sid, "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
             "jury": {"label": "F", "lines": [
@@ -928,7 +928,7 @@ class WaitingDecisionsTest(unittest.TestCase):
             "updated": "2026-11-29", "after": [], "sessions": [], "done": [], "side_notes": [],
             "steps": [
                 self.card("held", 4, held, waiting=True, priority=2),
-                self.card("review", 2, applied, priority=1),
+                self.card("review", 2, applied, priority="medium"),
                 self.card("settled", 3, applied, status="done", answer="Confirmed A"),
             ],
         }
@@ -983,13 +983,13 @@ class WaitingDecisionsTest(unittest.TestCase):
         two = self.state()
         two["steps"].append(self.card("second", 7, two["steps"][0]["ruling"], waiting=True))
         two["groups"] = [{"title": "Interface run", "steps": ["review", "held"]}]
-        two["steps"].append({"id": "run", "num": 1, "kind": "command", "status": "open", "title": "Run a command",
+        two["steps"].append({"id": "run", "num": 1, "kind": "command", "status": "open", "priority": "medium", "title": "Run a command",
                              "where": "Local shell", "why": "Produce output", "success": "Output exists",
                              "command": "echo output"})
         for markdown in (False, True):
             with self.subTest(markdown=markdown, waiting=2):
                 order, cards, now, _ = self.open_cards(two, markdown)
-                self.assertEqual(order, ["Interface run", "4", "Other steps", "7", "Interface run", "2", "Other steps", "1"])
+                self.assertEqual(order, ["Interface run", "4", "2", "Other steps", "7", "1"])
                 self.assertEqual(now, "2 decisions waiting for your ruling; Review the optional rulings.")
 
         settled = copy.deepcopy(two)
@@ -1003,7 +1003,7 @@ class WaitingDecisionsTest(unittest.TestCase):
         for markdown in (False, True):
             with self.subTest(markdown=markdown, waiting=0):
                 order, _, now, _ = self.open_cards(settled, markdown)
-                self.assertEqual(order, ["Interface run", "2", "Other steps", "1"])
+                self.assertEqual(order, ["Other steps", "1", "Interface run", "2"])
                 self.assertEqual(now, "Review the optional rulings.")
                 content = self.render(settled, markdown)[1]
                 self.assertNotIn("Waiting for your ruling", content)
@@ -1031,7 +1031,7 @@ class ReadResponsesTest(unittest.TestCase):
             "title": "Decision tracker", "goal": "Read decisions", "now": "Review picks",
             "updated": "2026-11-15", "after": [], "sessions": [], "done": [], "side_notes": [],
             "steps": [
-                {"id": sid, "num": num, "kind": "decision", "status": "open", "scope": "single",
+                {"id": sid, "num": num, "kind": "decision", "status": "open", "priority": "medium", "scope": "single",
                  "title": "Choose a path", "recommendation": "Use B",
                  "options": [{"id": "B", "label": "Second path"},
                              {"id": "C", "label": "Third path"}]}
@@ -1071,7 +1071,7 @@ class CommandPointerCLI(unittest.TestCase):
         self.output = self.work / "page.md"
         self.body = self.work / "body.md"
         self.body.write_text("Fix the bug.\n", encoding="utf-8")
-        self.step = dict(id="push", num=1, kind="command", status="open", title="Push the fix",
+        self.step = dict(id="push", num=1, kind="command", status="open", priority="medium", title="Push the fix",
                          where="Local shell", why="Publish the fix", success="The branch exists",
                          command="echo ready", previews=[dict(title="PR body", path=str(self.body))])
         self.state = dict(title="Release tracker", goal="Finish release", now="Push the fix",
@@ -1174,7 +1174,7 @@ class CommandPointerCLI(unittest.TestCase):
             ("git push -u origin fix/demo", "Pushes the local branch fix/demo (worktree /work/repo; not on GitHub yet)"),
             ("git -C /work/repo push -o ci.skip origin fix/demo", "Publish " + branch),
             ("git push --force-with-lease=refs/heads/fix/demo:abc origin fix/demo", "Publish " + local),
-            ("git push origin fix/demo && gh pr create -R example/project -H contributor:fix/demo -F /work/body.md",
+            ("git push origin fix/demo &&\ngh pr create -R example/project -H contributor:fix/demo -F /work/body.md",
              "Publish " + local + ", then open a pull request from it"),
             ("gh pr create -R example/project --head contributor:fix/demo -F /work/body.md", "Open a PR from " + branch),
             ("gh pr merge 42 -R example/project --merge", "Merge #42"),

@@ -10,8 +10,8 @@ an action behind their credentials, or a decision. This skill covers both tracke
 page and a Markdown file.
 
 Keep one page per conversation: handbacks, jury cards and plan summaries share its source state.
-Under "Needs you", show waiting decisions first, then the other open steps; within each, show groups in state order
-with their headings, then ungrouped steps by number.
+Under "Needs you", sort groups and ungrouped steps by level, then waiting decisions, then step number.
+Keep each group together at its highest open member's level; sort its members by the same keys.
 Keep completed steps below.
 For document feedback, put each contested point on that page as a decision card, through `jury` when delegated.
 The session revises the working document; never ask the user to edit or comment on the document.
@@ -91,8 +91,10 @@ The JSON fields are:
   Write references to other repositories as `owner/name#N`; short forms such as `name#N` stay plain.
   Refer to steps as "step 3". URLs, `[label](url)`, and `owner/name#N` link outside inline code; URL-only code spans also link.
 - Each step: stable `id` and positive integer `num`, `kind` (`command` or `decision`),
-  `status` (`open` or `done`), `title`. Optional `priority`, a positive integer with 1 most important,
-  orders open members within each group by priority, then `num`, with unprioritized members last; numbers do not change.
+  `status` (`open` or `done`), `title`. Open steps require `priority`: `high`, `medium`, or `low`;
+  high steps require a one-line `priority_reason`. Judge importance by deadlines, consequences of delay, and dependencies.
+  Older integers read as 1=high, 2-3=medium, and 4+=low; save levels at the next update.
+  Supply missing levels and high reasons before republishing; numbers stay fixed.
 - Open command: `where`, `why`, `success`, `command`; optional `time` when over a minute.
   Finished command: `result`.
 - A command that posts text (a PR body, comment, review, issue, or message) carries `previews`, a list of
@@ -141,7 +143,7 @@ The JSON fields are:
   HTML keeps each source in a closed disclosure; Markdown uses text fences.
 - Optional `groups`: objects with nonempty `title` and nonempty `steps` lists of step ids.
   Each group's open members render together, and members occur in only one group.
-  Groups with open members appear in state order; ungrouped open steps follow under one Other steps heading.
+  Grouping explicitly promotes lower-level members; ungrouped runs use Other steps headings.
 - `after`: objects with `num`, `owner` (`You`, `Me`, `You, maybe`), `title`, and optional
   `id` to preserve the number on promotion to a step. Commands wait until their inputs exist.
 - `sessions`: objects with `session`, `owns`, `state`; shown when there is more than one.
@@ -192,19 +194,18 @@ Labels and prefixes are case sensitive. The last nonblank reply line must match 
 Missing lines, truncation, and unmatched picks remain visible, with no inferred vote.
 Complete `new:` proposals reuse an identical option label or receive the first unused letter from A to Z.
 
-Conversion preserves other steps and existing appendix sources, puts the exact question on every target card,
-and appends the full replies to the appendix. Source-labelled appendix titles name the decisions and their source labels.
+Conversion preserves other steps and existing appendix sources, puts the exact question on every target card, and appends the full replies to the appendix.
+Source-labelled appendix titles name the decisions and their source labels.
 Exit 0 means the draft was written, including incomplete replies; exit 2 leaves an existing output unchanged.
 A redo starts from the roster-only scaffold; an already converted state has no targets.
-To add a run, copy the tracker state to a new `CARD.json`, add the roster-only decisions there,
-and pass the tracker state path to `-o`; a redo reuses that `CARD.json`.
-Add each run when it is ruled. Copy the decision objects from the jury record's scaffold,
-which jury's binding locates, into `CARD.json`,
-setting ids to `BEAD~LABEL` and `jury.label` to the source label.
-Assign the next unused numbers, respecting the sidecar's reservations, and copy `ruling` from
-the record's `Provisional X (at): text` line. Mirror later ruling and built edits to the same cards.
-Held cards keep their `RUN~LABEL` ids after approval. Keep the recorded bead id at the end of
-the ruling line on every later mirror; use that bead for the current-record check.
+To add a run, copy the tracker state to a new `CARD.json`, add the roster-only decisions there, and pass the tracker state path to `-o`; a redo reuses that `CARD.json`.
+Add each run when it is ruled.
+Copy the decision objects from the jury record's scaffold, which jury's binding locates, into `CARD.json`.
+Set ids to `BEAD~LABEL`, `jury.label` to the source label, and a `priority` level on each open card.
+Assign the next unused numbers, respecting the sidecar's reservations, and copy `ruling` from the record's `Provisional X (at): text` line.
+Mirror later ruling and built edits to the same cards.
+Held cards keep their `RUN~LABEL` ids after approval.
+Keep the recorded bead id at the end of the ruling line on every later mirror; use that bead for the current-record check.
 Conversion leaves page responses and number reservations to the usual read and render commands.
 
 Conversion keeps full proposed labels in the editable state. Before rendering, shorten any overlong
