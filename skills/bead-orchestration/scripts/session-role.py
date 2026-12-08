@@ -314,6 +314,10 @@ def shell_operation(data, scope, session):
         return True
     if words[0] == 'bd':
         return bead_command(words)
+    if words[0] == 'bead-notes':
+        return (len(words) == 4 and bool(IDENTIFIER.fullmatch(words[1]))
+                and words[2] in ('--append-notes', '--notes')
+                and bool(words[3]) and not words[3].startswith('-'))
     if words[:3] == ['head', '-n', '6'] and len(words) == 4:
         return Path(words[3]).is_absolute() and report(resolved(words[3], root), scope)
     if words[0] == 'sleep' and len(words) == 2 and words[1].isdigit():

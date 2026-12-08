@@ -23,6 +23,7 @@ Every brief names a summary file of at most six lines in the main checkout's exc
 Read that summary and delegate detailed reads.
 Reading any worktree file, even a report's last lines, loads its CLAUDE.md into the orchestrator's context.
 Start every appended bead note with its date from `date -u`.
+Append through `bead-notes <id> --append-notes TEXT` (0: updated; 2: refused or invalid input; other failures: nonzero).
 
 ## 1. Write or resume the tree
 
