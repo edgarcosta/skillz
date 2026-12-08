@@ -48,7 +48,7 @@ class OptionLines(HTMLParser):
 class ShortDecisionsTest(unittest.TestCase):
     def render(self, updates, markdown=False):
         step = {
-            "id": "release-choice", "num": 7, "kind": "decision", "status": "open",
+            "id": "release-choice", "num": 7, "kind": "decision", "status": "open", "scope": "single",
             "direct": {"reason": "action", "text": "Starting the release uses your approval."},
             "title": "Start the ready work?", "context": "The release is waiting. Start ready work or wait? Waiting keeps that work idle.",
             "recommendation": "Start ready work. Waiting delays it.",
@@ -90,7 +90,7 @@ class ShortDecisionsTest(unittest.TestCase):
         proposal = "Start the two smallest fixes now and hold the third until the release approval lands"
         state = {"title": "Release tracker", "goal": "Finish release", "now": "Review choices",
                  "updated": "2026-12-03", "after": [], "sessions": [], "done": [], "side_notes": [],
-                 "steps": [{"id": "choice", "num": 1, "kind": "decision", "status": "open",
+                 "steps": [{"id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
                             "title": "Start ready work?", "recommendation": "Start ready work.",
                             "options": [{"id": "A", "label": "Start ready work"}],
                             "jury": {"lines": [{"juror": "blue", "model": "reviewer"}]}}]}
@@ -145,7 +145,7 @@ class ShortDecisionsTest(unittest.TestCase):
 class FinishedCardsTest(unittest.TestCase):
     def test_open_actions_appear_first_in_number_order(self):
         decision = {
-            "id": "choice", "num": 4, "kind": "decision", "status": "open",
+            "id": "choice", "num": 4, "kind": "decision", "status": "open", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path", "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
@@ -206,7 +206,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_open_groups_follow_state_order_before_ungrouped_steps(self):
         steps = [{
-            "id": str(num), "num": num, "kind": "decision", "status": "open",
+            "id": str(num), "num": num, "kind": "decision", "status": "open", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose path %d" % num, "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
@@ -275,7 +275,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_options_show_stored_support_and_keep_full_evidence_below(self):
         step = {
-            "id": "choice", "num": 1, "kind": "decision", "status": "open",
+            "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
             "title": "Choose a path", "recommendation": "Use B: Keep the bounded search.",
             "options": [{"id": oid, "label": label} for oid, label in
                         [("A", "First path"), ("B", "Second path"), ("C", "Third path")]],
@@ -327,7 +327,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_recommendation_markers_belong_to_the_named_option(self):
         step = {
-            "id": "choice", "num": 1, "kind": "decision", "status": "open",
+            "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path",
             "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
@@ -361,7 +361,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_jury_options_recover_punctuated_picks_and_conditions(self):
         step = {
-            "id": "choice", "num": 1, "kind": "decision", "status": "open",
+            "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
             "title": "Choose a path", "recommendation": "Panel majority: C, 4 of 4",
             "options": [{"id": "A", "label": "First path"}, {"id": "C", "label": "Third path"}],
             "jury": {"label": None, "lines": [
@@ -401,7 +401,7 @@ class FinishedCardsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             directory = Path(directory)
             step = {
-                "id": "choice", "num": 1, "kind": "decision", "status": "open",
+                "id": "choice", "num": 1, "kind": "decision", "status": "open", "scope": "single",
                 "title": "Choose a path", "recommendation": "A",
                 "options": [{"id": "A", "label": "First path"}],
                 "jury": {"label": None, "lines": [{"juror": "Sol", "model": "reviewer"}]},
@@ -494,7 +494,7 @@ class FinishedCardsTest(unittest.TestCase):
 
     def test_open_cards_stay_expanded(self):
         step = {
-            "id": "pending", "num": 1, "kind": "decision", "status": "open",
+            "id": "pending", "num": 1, "kind": "decision", "status": "open", "scope": "single",
             "direct": {"reason": "intent", "text": "Only you can choose your preferred path."},
             "title": "Choose a path", "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}],
@@ -533,7 +533,7 @@ class NamedReferencesTest(unittest.TestCase):
                 {"id": "publish", "num": 1, "kind": "command", "status": "open",
                  "title": references[3][0], "where": references[4][0], "why": references[5][0],
                  "success": references[6][0], "command": "echo 'PR 9001'"},
-                {"id": "review", "num": 2, "kind": "decision", "status": "open",
+                {"id": "review", "num": 2, "kind": "decision", "status": "open", "scope": "single",
                  "direct": {"reason": "action", "text": "Accepting the fix uses your approval."},
                  "title": "Review the fix", "context": references[7][0],
                  "recommendation": "Use A", "options": [{"id": "A", "label": "Accept"}]},
@@ -674,6 +674,11 @@ class PostingPreviewsTest(unittest.TestCase):
     def render(self, command, markdown, preview="matching", linked=False):
         with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
             work = Path(directory)
+            if "git push" in command:
+                (work / "checkout").mkdir()
+                subprocess.run(["git", "init", "-q", str(work)], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(work), "remote", "add", "origin",
+                                "git@github.com:example/project.git"], check=True, capture_output=True)
             body = work / "body draft.md"
             if linked:
                 target = work / "physical" / "child"
@@ -700,7 +705,7 @@ class PostingPreviewsTest(unittest.TestCase):
 
     def test_relative_posting_paths_match_the_resolved_preview(self):
         commands = ["cd /unused &&\ncd DIRECTORY &&\ngh pr create -F 'body draft.md'",
-                    "cd / &&\ngit push origin fix/x;\ncd DIRECTORY &&\ngh pr create -F 'body draft.md'",
+                    "cd DIRECTORY/checkout &&\ngit push origin fix/x;\ncd DIRECTORY &&\ngh pr create -F 'body draft.md'",
                     "cd DIRECTORY && gh pr edit --body-file='body draft.md'",
                     "cd DIRECTORY && gh api repos/o/r/issues -F 'body=@body draft.md'",
                     "cd DIRECTORY && gh release create v1 --notes-file 'body draft.md'"]
@@ -804,7 +809,7 @@ class PostingPreviewsTest(unittest.TestCase):
 class WaitingDecisionsTest(unittest.TestCase):
     def card(self, sid, num, ruling, **extra):
         step = {
-            "id": sid, "num": num, "kind": "decision", "status": "open",
+            "id": sid, "num": num, "kind": "decision", "status": "open", "scope": "single",
             "title": "Choose path " + sid, "recommendation": "Use A",
             "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
             "jury": {"label": "F", "lines": [
@@ -926,7 +931,7 @@ class ReadResponsesTest(unittest.TestCase):
             "title": "Decision tracker", "goal": "Read decisions", "now": "Review picks",
             "updated": "2026-11-15", "after": [], "sessions": [], "done": [], "side_notes": [],
             "steps": [
-                {"id": sid, "num": num, "kind": "decision", "status": "open",
+                {"id": sid, "num": num, "kind": "decision", "status": "open", "scope": "single",
                  "title": "Choose a path", "recommendation": "Use B",
                  "options": [{"id": "B", "label": "Second path"},
                              {"id": "C", "label": "Third path"}]}
@@ -1031,6 +1036,8 @@ class CommandPointerCLI(unittest.TestCase):
             self.step.update(status="open")
 
     def test_render_requires_matching_target_references_in_why(self):
+        self.git("init", "-b", "fix/demo")
+        self.git("remote", "add", "origin", "git@github.com:example/project.git")
         cases = [
             ("git push -u origin fix/demo", "fix/demo"),
             ("git -C /work/repo push --delete origin fix/demo", "fix/demo"),
@@ -1048,13 +1055,15 @@ class CommandPointerCLI(unittest.TestCase):
             previous = self.output.read_bytes()
             for command, target in cases:
                 with self.subTest(command=command, md=md):
-                    self.step.update(command=command.replace("/work/body.md", str(self.body)), why="Publish the fix; see https://github.com/example/project")
+                    self.step.update(command=command.replace("/work/body.md", str(self.body)).replace("/work/repo", str(self.work)), why="Publish the fix; see https://github.com/example/project")
                     result = self.render(code=2, md=md)
                     self.assertIn(target, result.stderr)
                     self.assertIn("why", result.stderr)
                     self.assertEqual(self.output.read_bytes(), previous)
 
     def test_render_accepts_matching_links_and_local_only_branches(self):
+        self.git("init", "-b", "fix/demo")
+        self.git("remote", "add", "origin", "git@github.com:example/project.git")
         self.state["repo"] = "example/project"
         branch = "[fix/demo](https://github.com/contributor/project/tree/fix/demo)"
         local = "fix/demo is local only in /work/repo"
@@ -1083,7 +1092,7 @@ class CommandPointerCLI(unittest.TestCase):
         for md in (True, False):
             for command, why in cases:
                 with self.subTest(command=command, md=md):
-                    self.step.update(command=command.replace("/work/body.md", str(self.body)), why=why)
+                    self.step.update(command=command.replace("/work/body.md", str(self.body)).replace("/work/repo", str(self.work)), why=why)
                     self.render(md=md)
 
     def test_render_does_not_match_other_targets_or_other_step_fields(self):

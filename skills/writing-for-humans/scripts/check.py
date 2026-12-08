@@ -1,12 +1,28 @@
 #!/usr/bin/env python3
+"""Report prose style, Markdown sentence layout, and preservation findings without rewriting.
+
+Use --new for a new Markdown file or a message draft, or read a draft from stdin.
+For an existing Markdown edit, supply --baseline with an exact pre-edit snapshot,
+including any changes already present at task start. Capture it in excluded
+worktree scratch before the first edit. Never silently substitute HEAD; use a
+revision only after verifying byte equality with that pre-edit file.
+
+Layout uses markdown-it-py paragraph maps, including list continuation and
+blockquote prose, excluding headings, tables, and fenced or indented code.
+Inline code is protected. Hard breaks and multiline code conflicts need review.
+With a baseline, only touched paragraphs receive layout checks; preservation
+findings separately report whitespace-only reflow, other unchanged-word byte
+edits, deletion, blank-line changes, and uncertain matching. Style checks still cover the full document.
+Review content and intent separately. Sentence candidates are heuristic,
+including abbreviation errors.
+
+The final line is clean, findings, or incomplete. Findings exit 0 and require
+correction or a specific recorded review disposition before validation is complete.
+Incomplete checks exit 2 (unreadable inputs, missing baseline or parser, or an
+operational failure). The optional grammar pass is skipped when Harper is absent.
 """
-Deterministic pre-send checker for a draft PR body, review comment, issue,
-or tracker comment. Reports prose problems the house style forbids so the
-sending agent can fix them before sending; it never blocks the send itself.
-Usage: check.py [--max-words N] [--spelling] FILE [FILE...]
-       check.py [-]   (also: no args at all) reads stdin as one document
-"""
-import argparse, bisect, os, re, shutil, subprocess, sys, tempfile, unicodedata
+import argparse, bisect, difflib, os, re, shutil, subprocess, sys, tempfile, unicodedata
+from pathlib import Path
 from itertools import accumulate
 # house rule: no hedging qualifiers in prose (check: hedge)
 HEDGE = ["perhaps", "a bit", "fairly", "somewhat", "quite", "rather", "arguably", "seemingly", "potentially", "might possibly", "could possibly", "sort of", "kind of", "more or less", "to some extent", "in some sense"]
@@ -123,8 +139,9 @@ def run_harper(path, ignore, dialect):
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True)
     except OSError as e:
-        print("harper-cli failed to run: %s" % e, file=sys.stderr)
-        return []
+        raise RuntimeError("harper-cli failed to run: %s" % e) from e
+    if proc.returncode not in (0, 1) or (proc.returncode and not proc.stdout.strip()):
+        raise RuntimeError("harper-cli failed (exit %d): %s" % (proc.returncode, proc.stderr.strip()))
     # a title may open with an identifier or a Conventional Commits type, so line 1 skips the capitalization rule
     found = [(int(m.group(1)), "harper", m.group(2)) for line in proc.stdout.splitlines()
              for m in [re.match(r"^[^:]*:(\d+):\d+:\s*(.*)$", line)] if m
@@ -140,35 +157,212 @@ def process(label, text, real_path, max_words, harper_ok, ignore, dialect):
             fd, path = tempfile.mkstemp(suffix=".md")
             with os.fdopen(fd, "w") as f:
                 f.write(text)
-        findings += run_harper(path, ignore, dialect)
-        if real_path is None:
-            os.unlink(path)
+        try:
+            findings += run_harper(path, ignore, dialect)
+        finally:
+            if real_path is None:
+                os.unlink(path)
     return [(label, ln, kind, detail) for ln, kind, detail in findings]
+# Sentence boundaries are candidates for review; abbreviations and fragments remain ambiguous.
+ABBREVIATIONS = {'e.g.', 'i.e.', 'vs.', 'etc.', 'mr.', 'mrs.', 'ms.', 'dr.',
+                 'prof.', 'fig.', 'no.', 'st.', 'sr.', 'jr.', 'al.', 'cf.',
+                 'resp.', 'thm.', 'prop.', 'lem.', 'cor.', 'def.', 'eq.',
+                 'sec.', 'ch.', 'ref.'}
+TERMINAL = re.compile(r'''[.!?]+["')\]}]*(?=\s|$)''')
+CODE = re.compile(r'(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)')
+URL = re.compile(r'https?://[^\s<>]+')
+
+
+def prose_text(content):
+    protected = set()
+
+    def code(match):
+        first = content[:match.start()].count('\n')
+        protected.update(range(first, first + match.group().count('\n')))
+        return re.sub(r'[^\n]', 'X', match.group())
+
+    text = CODE.sub(code, content)
+    text = re.sub(r'\]\([^\n]*?\)', ']', text)
+    text = re.sub(r'<[^\n>]+>', lambda m: 'X' * len(m.group()), text)
+
+    def url(match):
+        original = match.group()
+        body = original.rstrip('.,!?;:)]}')
+        return 'X' * len(body) + original[len(body):]
+
+    return re.sub(r'[*_~]', '', URL.sub(url, text)), protected
+
+
+def sentence_ends(text):
+    for match in TERMINAL.finditer(text):
+        stem = text[:match.start() + 1]
+        word = re.search(r'[A-Za-z.]+$', stem)
+        word = word.group().lower() if word else ''
+        if word in ABBREVIATIONS or re.fullmatch(r'(?:[a-z]\.)+', word):
+            continue
+        yield match
+
+
+def paragraph_maps(parser, text):
+    source = text.splitlines(keepends=True)
+    tokens = parser.parse(text)
+    return [(token, ''.join(source[token.map[0]:token.map[1]]))
+            for index, token in enumerate(tokens)
+            if token.type == 'inline' and index and tokens[index - 1].type == 'paragraph_open']
+
+
+def paragraph_scope(old, new):
+    keys = lambda rows: [' '.join(token.content.split()) for token, _ in rows]
+    a, b = keys(old), keys(new)
+    checked, findings = set(), []
+    for tag, i, j, k, l in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            for oi, ni in zip(range(i, j), range(k, l)):
+                if old[oi][1] != new[ni][1]:
+                    kind = 'whitespace-only-reflow' if ' '.join(old[oi][1].split()) == ' '.join(new[ni][1].split()) else 'untouched-paragraph-bytes'
+                    findings.append((new[ni][0].map[0] + 1, 'preservation/' + kind,
+                                     'paragraph words are unchanged but source bytes differ; review preservation'))
+        elif tag == 'insert':
+            checked.update(range(k, l))
+        elif tag == 'delete':
+            for oi in range(i, j):
+                findings.append((1, 'preservation/deleted-paragraph',
+                                 'baseline paragraph at line %d is absent; review deletion' % (old[oi][0].map[0] + 1)))
+            if any(a.count(key) > 1 for key in a[i:j]):
+                findings.append((1, 'preservation/uncertain-paragraph-match',
+                                 'repeated baseline paragraphs prevent certain matching; review which paragraph changed'))
+        else:
+            checked.update(range(k, l))
+            if j - i != l - k or any(a.count(key) > 1 or b.count(key) > 1 for key in a[i:j] + b[k:l]):
+                findings.append((new[k][0].map[0] + 1, 'preservation/uncertain-paragraph-match',
+                                 'paragraph split, merge, or repeated text prevents certain matching; review the baseline'))
+                if j - i > l - k:
+                    findings.append((new[k][0].map[0] + 1, 'preservation/deleted-paragraph',
+                                     'fewer revised paragraphs; review possible deletion or merge'))
+            elif any(difflib.SequenceMatcher(None, a[oi], b[ni], autojunk=False).ratio() < 0.5
+                     for oi, ni in zip(range(i, j), range(k, l))):
+                findings.append((new[k][0].map[0] + 1, 'preservation/uncertain-paragraph-match',
+                                 'paragraph replacement has little shared text; review matching and possible deletion'))
+    return checked, findings
+
+
+def blank_runs(text):
+    blocks, gaps, content, gap = [], [], [], []
+    gap_start = 1
+    source = text.splitlines(keepends=True)
+    for number, line in enumerate(source, 1):
+        if not line.strip():
+            if content:
+                blocks.append(' '.join(''.join(content).split()))
+                content = []
+                gap_start = number
+            gap.append(line)
+        else:
+            if not content:
+                gaps.append((''.join(gap), gap_start))
+                gap = []
+            content.append(line)
+    if content:
+        blocks.append(' '.join(''.join(content).split()))
+        gap_start = len(source) + 1
+    gaps.append((''.join(gap), gap_start))
+    return blocks, gaps
+
+
+def check_blank_lines(before, after):
+    a, agaps = blank_runs(before)
+    b, bgaps = blank_runs(after)
+    pairs = [(0, 0), (len(agaps) - 1, len(bgaps) - 1)]
+    for tag, i, j, k, l in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag in ('equal', 'replace') and j - i == l - k:
+            pairs.extend((oi, ni) for oi, ni in zip(range(i, j), range(k, l)) if oi and ni)
+    # New paragraphs need new separators; compare original gaps at matched blocks.
+    changed = {bgaps[ni][1] for oi, ni in pairs if agaps[oi][0] != bgaps[ni][0]}
+    return [(line, 'preservation/blank-line-preservation',
+             'blank-line bytes differ from the baseline at this separator; review preservation')
+            for line in sorted(changed)]
+
+
+def check_layout(text, before=None):
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError as exc:
+        raise ImportError('layout validation did not run: markdown-it-py is unavailable') from exc
+    parser = MarkdownIt('commonmark').enable('table')
+    paragraphs = paragraph_maps(parser, text)
+    checked = set(range(len(paragraphs)))
+    findings = []
+    if before is not None:
+        checked, findings = paragraph_scope(paragraph_maps(parser, before), paragraphs)
+        findings += check_blank_lines(before, text)
+    for index in sorted(checked):
+        token, _ = paragraphs[index]
+        cleaned, protected = prose_text(token.content)
+        lines, raw = cleaned.split('\n'), token.content.split('\n')
+        for offset, line in enumerate(lines):
+            number = token.map[0] + offset + 1
+            ends = list(sentence_ends(line))
+            for match in ends:
+                if line[match.end():].strip():
+                    findings.append((number, 'same-line-sentence-boundary', 'candidate sentence boundary shares a source line; review and split sentences'))
+            if offset + 1 == len(lines):
+                continue
+            word = re.search(r'[A-Za-z.]+$', line.rstrip())
+            if offset in protected:
+                findings.append((number, 'multiline-code-span', 'source newline inside inline code conflicts with sentence layout; review syntax before editing'))
+            elif raw[offset].endswith('  ') or raw[offset].endswith('\\'):
+                findings.append((number, 'explicit-hard-break', 'explicit Markdown hard break in prose; review sentence layout and intended rendering'))
+            elif word and word.group().lower() in ABBREVIATIONS:
+                findings.append((number, 'ambiguous-sentence-boundary', 'line ends in an abbreviation; review whether the sentence ends or continues'))
+            elif (line.strip() and lines[offset + 1].strip()
+                  and (not ends or ends[-1].end() != len(line.rstrip()))):
+                findings.append((number, 'possible-hard-wrap', 'candidate mid-sentence source newline before line %d; review and join the sentence' % (number + 1)))
+    return findings
+
+
+def read_document(path):
+    return Path(path).read_bytes().decode('utf-8')
+
+
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", default=["-"])
     ap.add_argument("--max-words", type=int, default=25)
     ap.add_argument("--spelling", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--new', action='store_true', help='Check a new file or message draft in full.')
+    mode.add_argument('--baseline', help='Exact pre-edit snapshot; requires one revised input.')
     args = ap.parse_args()
+    args.files = args.files or ['-']
+    if args.baseline and len(args.files) != 1:
+        print('baseline comparisons require exactly one input', file=sys.stderr)
+        print('incomplete')
+        return 2
     harper_ok = shutil.which("harper-cli") is not None
     if not harper_ok:
         print("harper-cli not found; grammar pass skipped", file=sys.stderr)
     noise = "UseTitleCase,ExpandAlgorithm,ExpandAlloc,ExpandArgument,ExpandBecause,ExpandConfiguration,ExpandControl,ExpandCoordinate,ExpandDecl,ExpandDependencies,ExpandDereference,ExpandDirectory,ExpandForward,ExpandGovt,ExpandMemoryShorthands,ExpandMinimum,ExpandNotification,ExpandParameter,ExpandPeople,ExpandPerformance,ExpandPointer,ExpandPreference,ExpandPrevious,ExpandStandardInputAndOutput,ExpandThough,ExpandThrough,ExpandTimeShorthands,ExpandVulnerability,ExpandWith,ExpandWithout,SplitWords,DisjointPrefixes,Dashes"  # abbreviation expanders fire on config/repo/env; the rest fire on math compounds and forbidden en dashes
     ignore = noise if args.spelling else "SpellCheck," + noise
     dialect = os.environ.get("HARPER_DIALECT", "")
-    all_findings = []
+    all_findings, incomplete = [], False
     for path in args.files:
-        real_path = None if path == "-" else path
-        label = "<stdin>" if path == "-" else path
-        if path == "-":
-            text = sys.stdin.read()
-        else:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        all_findings += process(label, text, real_path, args.max_words, harper_ok, ignore, dialect)
+        real_path = None if path == '-' else path
+        label = '<stdin>' if path == '-' else path
+        try:
+            text = sys.stdin.read() if path == '-' else read_document(path)
+            all_findings += process(label, text, real_path, args.max_words, harper_ok, ignore, dialect)
+            if path != '-' and not (args.new or args.baseline):
+                raise ValueError('layout validation did not run: supply --baseline for an edit or --new for a new file or draft')
+            before = read_document(args.baseline) if args.baseline else None
+            findings = check_layout(text, before)
+            all_findings += [(label, ln, kind, detail) for ln, kind, detail in findings]
+        except (OSError, UnicodeError, ValueError, ImportError, RuntimeError) as exc:
+            print('%s: incomplete: %s' % (label, exc), file=sys.stderr)
+            incomplete = True
     all_findings.sort(key=lambda t: (t[0], t[1]))
     for label, ln, kind, detail in all_findings:
-        print("%s:%d: %s: %s" % (label, ln, kind, detail))
-    print("clean" if not all_findings else "%d findings" % len(all_findings))
+        print('%s:%d: %s: %s' % (label, ln, kind, detail))
+    print('incomplete' if incomplete else 'findings' if all_findings else 'clean')
+    return 2 if incomplete else 0
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

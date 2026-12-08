@@ -7,11 +7,23 @@ description: Use when drafting or revising something the user will send, post, f
 
 This shapes text another person will read on their own, without you there to explain it. That reader is busy, does not know what you were doing, and reads the first line and maybe the last. Work out what they need to understand, decide, or do, and write for that.
 
-Short is not the goal. Cut the story of how you got here; keep every fact the reader needs to act, including the fix, the condition it depends on, and any real uncertainty. Under a length limit, cut background and the example before the one clause that says why the fix or the method works. Use only facts you were given or verified. When you shorten or reword a claim, keep it exactly as strong as its source: every condition and its scope, "a" or "the", "should fix" or "fixes". Add "only", "precisely" or "therefore" only where the source supports them. A path, a line number, an error string, or a test result you did not see is a guess: label it as one or leave it out.
+Short is not the goal. Cut the story of how you got here; keep every fact the reader needs to act, including the fix, the condition it depends on, and any real uncertainty. Under a length limit, cut background and the example before the one clause that says why the fix or the method works. Use only facts you were given or verified. Treat a suggested cause as a lead to check, and verify it before stating it as the cause. When you shorten or reword a claim, keep it exactly as strong as its source: every condition and its scope, "a" or "the", "should fix" or "fixes". Add "only", "precisely" or "therefore" only where the source supports them. A path, a line number, an error string, or a test result you did not see is a guess: label it as one or leave it out.
+
+## Before the first Markdown edit
+
+For an existing file, capture its exact pre-edit bytes in excluded worktree scratch, including changes already present at task start.
+Pass that snapshot explicitly to the checker with `--baseline SNAPSHOT`.
+Use a revision only after verifying byte equality with the pre-edit file; never silently substitute HEAD.
+A missing baseline makes edited-file validation incomplete.
+New Markdown files and message drafts, including standard input, are checked in full.
 
 ## 1. The point goes in the first line
 
 Start with the conclusion: what changed, what is broken, or what you want. Write it as a full sentence. If you can set the title, the point goes there and the first line of the body gives the strongest fact behind it; with a fixed or generic title, the point goes in the opening sentence.
+
+Exception: a CONTRIBUTING guide or a README's contributing section gets a welcoming opening, even when the body is strict.
+Acknowledge the contributor's effort first, keep strictness in the rule sections, and avoid bossy openers ("Read this before opening a PR", "You must ...").
+A runbook, a procedure, or a README opens with what it is for.
 
 | kind | setup | point |
 |---|---|---|
@@ -59,11 +71,25 @@ If the reader must do something, the last line names that one thing: approve, co
 
 ## Before sending
 
-Run the checker on the draft:
+Run the checker after the final Markdown edit and before handback, and before sending a message in the user's name:
 
-    python3 <this directory>/scripts/check.py DRAFT.md
+    python3 <this directory>/scripts/check.py --baseline SNAPSHOT EDITED.md
+    python3 <this directory>/scripts/check.py --new DRAFT.md
+    python3 <this directory>/scripts/check.py - < DRAFT.md
 
-It lists sentences over 25 words, hedges, filler words, idioms, preamble and closing pleasantries, non-ASCII characters, attribution trailers, and grammar when harper-cli is installed. Each hit is a question, not an order. Fix hits that are padding or vagueness. Keep hits that carry real uncertainty or technical meaning. Never edit text inside a quote, a command, or a code block, even when it is flagged. The report is for you; keep it out of your reply.
+The checker reports findings and never rewrites a file.
+It checks sentence layout in touched paragraphs using parsed Markdown; its `--help` explains preservation diagnostics and parser requirements.
+It also lists sentences over 25 words, hedges, filler words, idioms, preamble and closing pleasantries, non-ASCII characters, attribution trailers, and grammar when harper-cli is installed.
+Its final line is one of `clean`, `findings`, or `incomplete`.
+Diagnostic findings exit 0; incomplete checks exit nonzero, including operational failures, missing parsers, and unavailable baselines.
+A successful process exit does not resolve a finding.
+Each finding needs a correction or a specific recorded review disposition before validation is complete.
+Keep ambiguous findings visible for review, without automatic edits or a mechanical send gate.
+Fix hits that are padding or vagueness.
+Keep hits that carry real uncertainty or technical meaning, and record why they remain.
+Never edit text inside a quote, a command, or a code block, even when it is flagged.
+Separately review content: confirm that the requested sentences exist, the requested edit occurred, and the response is not a refusal.
+The report is for you; keep it out of your reply.
 
 ## Scope
 

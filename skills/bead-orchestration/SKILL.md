@@ -22,7 +22,7 @@ Launch every dispatch from the main checkout with absolute paths; never change i
 Every brief names a summary file of at most six lines in the main checkout's excluded scratch directory.
 Read that summary and delegate detailed reads.
 Reading any worktree file, even a report's last lines, loads its CLAUDE.md into the orchestrator's context.
-Times in notes come from `date -u`.
+Start every appended bead note with its date from `date -u`.
 
 ## 1. Write or resume the tree
 
@@ -52,6 +52,16 @@ whose parts demand different tiers. Use
 `bd create --parent <goal> --acceptance '<condition>' --labels tier:<tier> --description 'Tier: <tier>, because <reason>. ...'`
 and `bd dep add <child> <prerequisite>`.
 
+Within an already authorized exploration goal, make research directions that a trial of bounded
+cost can settle work children, not decision beads. Give each trial a cost limit, stopping
+criterion, and separate output; dispatch independent trials concurrently within worker capacity.
+Questions or tentative suggestions alone receive answers and do not authorize trials.
+Keep methods with demonstrated useful cases, recording their supported examples and failures
+even when they cannot finish the whole goal.
+In each trial child's existing notes, record a dated entry with the question, method, inputs,
+code version, result, evidence location, and resulting decision.
+
+The goal bead's description, or its expander brief, records the authorized goal, its priority order, and work the user deferred.
 Specs too long for a bead field go in an excluded working directory. The child's
 description names the file and part; keep its done-condition, tier, and notes in the bead.
 At every state change, update the parent's notes: done, in flight, next.
@@ -70,6 +80,7 @@ Label owner actions `owner-action`, work the user parked `parked`, and any exist
 With `ORCH_RUN_DIR` set, start orchestration by running `python3 -B scripts/runs.py mark <harness-session-id> <goal>` from the bd repo, using this skill's absolute script path.
 It records the goal, repo, and run directory in `~/.cache/bead-orchestration/<harness-session-id>.json` for the hooks; remove that marker when the session stops orchestrating.
 Run `python3 -B scripts/runs.py ready --parent <goal>` from the bd repo, using the same absolute script path and `ORCH_RUN_DIR`, as that goal's dispatch queue.
+Refresh that queue when a ready list arrives and after each completion.
 Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through acceptance and review.
 After a worker finishes and before ending a turn, dispatch every bead it lists in the background.
 For `ready`, exit 0 means idle (no work to dispatch), exit 1 means dispatch the listed work, and exit 2 means report an error; `ready` reads without starting a server or migrating a store.
@@ -84,8 +95,14 @@ worktree. Stack it on its prerequisites' audited heads, or the goal branch when 
 include every prerequisite when there are several. Record the branch, worktree, starting
 revision, and prerequisite heads in the bead and brief. Dispatch starting-revision merges
 and integration of audited heads into the goal branch before section 5 to one-shot
-`tier:mid` workers; send ambiguous conflicts to section 4. Dispatch ready work children
-concurrently within worker capacity.
+`tier:mid` workers; send ambiguous conflicts to section 4.
+Filed work within the authorized goal counts as requested work. Dispatch ready work
+children concurrently within worker capacity, in the goal's priority order, before optional
+dispatcher improvements. Release priority orders handbacks, not independent lane starts.
+Work the user deferred stays deferred until the user reopens it.
+When workers share an embedded beads store, each worker makes one issue per bd call.
+For sustained concurrency, [trial upstream server mode](https://github.com/gastownhall/beads/blob/v1.0.4/docs/DOLT.md#migrating-between-backends).
+Back up first, point every worktree at the same database, and verify each worker's final notes persist.
 
 Use the binding's one-line dispatch helper when available:
 `scripts/dispatch.sh [--yolo] <bead> <effort> [extra]`. Here effort names a picker lane;
@@ -120,11 +137,16 @@ Only then decide whether to dispatch the remaining work; preserve completed resu
 The next successful dispatch carries that assessment even after a failed pick and records both runs and accounts in the report.
 
 The helper supplies the standard prompt. Without the binding, put the same contract in the native brief:
-read the child and goal, do only this child, append evidence for every done-condition clause,
+read the child and goal with one issue per bd call, do only this child, append evidence for every done-condition clause,
 and commit on the named child branch. State the scope positively:
 "Write the files this bead names and its notes; change nothing else."
-When the bead, goal, code, and repo conventions leave more than one defensible answer,
+For trial children, include the cost limit, stopping criterion, separate output, rule for keeping methods
+with demonstrated useful cases, and dated evidence fields from section 1 in the brief.
+When the bead, goal, code, and repo conventions leave more than one defensible answer
+that a bounded trial within the authorized exploration cannot settle,
 record options and end with `DECISION: <the question in one sentence>`.
+For choices a bounded trial within the authorized exploration can settle,
+record each direction as proposed trial work in its notes and summary, and stop.
 Make small calls with a conventional default and note them in the bead.
 A headless worker has no later turn: it records pending work and stops when blocked.
 Its final reply is a summary of at most five lines: outcome, evidence, and pending work;
@@ -137,7 +159,14 @@ Keep bundled harness text out of the committed skill.
 ## 3. Check and review each return
 
 A worker return ending on a `DECISION` line goes to section 4 alone, not a failed
-done-condition check or a review round. Otherwise, the orchestrator dispatches an independent
+done-condition check or a review round.
+A return recording proposed trial work goes to section 1 before acceptance checks or review.
+Create bounded trial children and make unfinished work depend on them.
+Set the unfinished child back to `open` with `bd update <child> --status open`;
+resume it with a fresh worker after those prerequisites close.
+Before resuming, append each closed trial's resulting decision and evidence location
+to the unfinished child's notes.
+For completed work, the orchestrator dispatches an independent
 check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
 A reviewer who independently verifies acceptance supplies this check.
 A failed check gets one fresh fix worker at the child's tier, then an independent recheck.

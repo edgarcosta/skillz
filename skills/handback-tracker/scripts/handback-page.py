@@ -268,6 +268,32 @@ def validate(state, render=False):
     prose(state)
 
 
+def validate_decision_scopes(state):
+    for step in state["steps"]:
+        if step["kind"] != "decision" or step["status"] != "open":
+            continue
+        sid = step["id"]
+        if step.get("scope") not in ("single", "set"):
+            raise Usage("decision scope must be single or set: " + sid)
+        if step["scope"] == "set":
+            items = step.get("items")
+            if not isinstance(items, list) or not items:
+                raise Usage("set decision items must be a nonempty list: " + sid)
+            item_ids = set()
+            for item in items:
+                if not isinstance(item, dict):
+                    raise Usage("decision items must be objects: " + sid)
+                iid = item.get("id")
+                if not isinstance(iid, str) or not iid.strip() or iid in item_ids:
+                    raise Usage("decision items need unique nonempty string ids: " + sid)
+                if not isinstance(item.get("description"), str) or not item["description"].strip():
+                    raise Usage("decision item description must be nonempty text: " + sid)
+                item_ids.add(iid)
+            if "expected_count" in step and (type(step["expected_count"]) is not int or
+                                             step["expected_count"] != len(items)):
+                raise Usage("decision expected_count must equal items length: " + sid)
+
+
 def validate_short_decisions(state):
     for step in state["steps"]:
         if step["kind"] != "decision" or step["status"] != "open":
@@ -349,6 +375,9 @@ def validate_reference_links(state):
         if step["kind"] == "decision":
             if step["status"] == "open" and "direct" in step:
                 fields(step["direct"], ("text",), path + ".direct")
+            if step.get("scope") == "set":
+                for item_index, item in enumerate(step.get("items", [])):
+                    fields(item, ("description",), "%s.items[%d]" % (path, item_index))
             for option_index, option in enumerate(step.get("options", [])):
                 fields(option, ("id", "label"), "%s.options[%d]" % (path, option_index))
             if "jury" in step:
@@ -503,6 +532,7 @@ def jury_rows(step):
                         option = oid
                         conditional = bool(re.search(
                             r"\b(?:if|provided|condition(?:ed|al) on|on condition|once|when|subject to)\b"
+                            r"|\badopted (?:only )?after\b|\bvalidat(?:e|ed|es|ing|ion)\b.*\bbefore implement(?:ation|ing)\b"
                             r"|\bwith\b.*\b(?:confirmed|verified)\b", match[1], re.I))
                         conditional = conditional or pick.startswith(oid + " if ")
                         break
@@ -746,6 +776,13 @@ def step_html(step, text):
         if not finished and "direct" in step:
             body += '<p><strong>Direct reason (%s):</strong> %s</p>' % (
                 esc(step["direct"]["reason"]), text(step["direct"]["text"]))
+        if step.get("scope") in ("single", "set"):
+            body += '<p><strong>Scope: %s</strong></p>' % step["scope"]
+        if step.get("scope") == "set" and step.get("items"):
+            body += '<div class="inventory"><h3>Items (%d)</h3><ol>' % len(step["items"])
+            body += ''.join('<li>%s <small>(%s)</small></li>' % (text(item["description"]), esc(item["id"]))
+                            for item in step["items"])
+            body += '</ol></div>'
         if "question" in step:
             body += '<details class="appendix"><summary>Question sent to the jury</summary><pre>\n%s</pre></details>' % esc(step["question"])
         if "jury" in step:
@@ -815,6 +852,12 @@ def decision_md(step, text):
         lines += [prose_md(step["context"], text), ""]
     if step["status"] == "open" and "direct" in step:
         lines += ["Direct reason (%s): %s" % (step["direct"]["reason"], text(step["direct"]["text"])), ""]
+    if step.get("scope") in ("single", "set"):
+        lines += ["Scope: " + step["scope"], ""]
+    if step.get("scope") == "set" and step.get("items"):
+        lines += ["Items (%d):" % len(step["items"]), ""]
+        lines += ["%d. %s (%s)" % (index, text(item["description"]), text(item["id"]))
+                  for index, item in enumerate(step["items"], 1)] + [""]
     if "question" in step:
         lines += ["Question sent to the jury:", ""] + fenced(step["question"])
     if "jury" in step:
@@ -926,36 +969,41 @@ def collection(db, name):
     return rows
 
 
-def read_responses(state, db):
+def response_rows(state, db):
     if not db.is_dir():
         raise Usage(str(db) + " must be a response directory")
     ticks, picks, notes = (collection(db, name) for name in ("ticks", "picks", "notes"))
-    lines = []
     for step in sorted(state["steps"], key=lambda s: s["num"]):
+        lines = []
+        answered = False
         sid = step["id"]
         if step["kind"] == "command":
             if step["status"] == "done":
                 lines.append("%d. %s: done" % (step["num"], sid))
-                continue
-            tick = ticks.get(sid, {})
-            current = tick.get("cmd") == command_hash(step.get("command", ""))
-            ticked = tick.get("done") is True and current
-            lines.append("%d. %s: %s%s" % (step["num"], sid, "ticked" if ticked else "not ticked",
-                                         " (stale command hash)" if tick and not current else ""))
+            else:
+                tick = ticks.get(sid, {})
+                current = tick.get("cmd") == command_hash(step.get("command", ""))
+                answered = tick.get("done") is True and current
+                lines.append("%d. %s: %s%s" % (step["num"], sid, "ticked" if answered else "not ticked",
+                                             " (stale command hash)" if tick and not current else ""))
         else:
             if step["status"] == "done":
                 lines.append("%d. %s: answer %s" % (step["num"], sid, step["answer"].replace("\n", "\n    ")))
             else:
                 pick = picks.get(sid, {}).get("option") or None
-                current = any(option["id"] == pick for option in step.get("options", []))
-                answer = str(pick) if current else "none"
-                if pick is not None and not current:
+                answered = any(option["id"] == pick for option in step.get("options", []))
+                answer = str(pick) if answered else "none"
+                if pick is not None and not answered:
                     answer += " (stale option %s)" % pick
                 lines.append("%d. %s: pick %s" % (step["num"], sid, answer))
             for nid, note in sorted(notes.items(), key=lambda item: item[1].get("at", "")):
                 if note.get("step") == sid and nid not in step.get("replies", {}):
                     lines.append("  Unanswered note %s: %s" % (nid, note.get("text", "").replace("\n", "\n    ")))
-    return "\n".join(lines) + "\n"
+        yield step, answered, lines
+
+
+def read_responses(state, db):
+    return "\n".join(line for _, _, lines in response_rows(state, db) for line in lines) + "\n"
 
 
 def convert_jury(state, args):
@@ -1215,9 +1263,9 @@ def check_commands(state):
     for step in state["steps"]:
         if step["kind"] != "command" or step["status"] != "open":
             continue
-        hits = checker["check_block"](list(enumerate(step["command"].splitlines(), 1)))
-        if hits:
-            number, column, rule = hits[0]
+        lines = step["command"].splitlines()
+        checkout = step.get("live", {}).get("checkout")
+        for number, column, rule in checker["check_block"](list(enumerate(lines, 1)), checkout):
             raise Usage("step %s command %d:%d %s" % (step["id"], number, column, rule))
         check_previews(step, checker)
         check_targets(state, step)
@@ -1357,10 +1405,16 @@ def main():
     subs = parser.add_subparsers(dest="action", required=True)
     render = subs.add_parser("render", help="render HTML, or Markdown with --md", description=(
         'Check stable ids and numbers against <state stem>.numbers.json beside the state, '
-        'then save cumulative number reservations there after a successful render.'))
+        'then save cumulative number reservations there after a successful render. '
+        'Every open decision needs scope single or set. A set needs items [{id, description}]: '
+        'unique nonempty string ids and nonempty descriptions, shown openly before choices. '
+        'Optional expected_count must be an integer equal to items length; displayed totals use that length. '
+        'Inventory length is separate from short card limits. Finished history is exempt until reopened.'))
     render.add_argument("state")
     render.add_argument("-o", "--output", required=True)
     render.add_argument("--md", action="store_true")
+    render.add_argument("--responses", metavar="DBDIR",
+                        help="refuse open steps with current picks or ticks from read's response directory")
     point = subs.add_parser("pointer", help="live-check a rendered push or PR step immediately before linking it",
                             description=__doc__)
     point.add_argument("state")
@@ -1391,6 +1445,7 @@ def main():
             return 0
         validate(state, render=args.action == "render")
         if args.action == "render":
+            validate_decision_scopes(state)
             validate_short_decisions(state)
             validate_reference_links(state)
         if args.action == "pointer":
@@ -1402,6 +1457,13 @@ def main():
         if args.action == "read":
             print(read_responses(state, Path(args.dbdir)), end="")
         else:
+            if args.responses is not None:
+                if not args.responses.strip():
+                    raise Usage("--responses must name a response directory")
+                unsettled = [step["id"] for step, answered, _ in response_rows(state, Path(args.responses))
+                             if step["status"] == "open" and answered]
+                if unsettled:
+                    raise Usage("settle responses before rendering: " + ", ".join(unsettled))
             check_commands(state)
             snapshot = Path(args.state).with_suffix(".numbers.json")
             numbers = step_numbers(state, load(snapshot) if snapshot.exists() else {})

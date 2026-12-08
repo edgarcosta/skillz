@@ -1,3 +1,14 @@
+"""Dispatch model work or bounded checks and collect reports.
+
+dispatch NAME checks /absolute/brief.txt reads {"command": ["df", "-h"]}.
+Use the registered brief directory and run dispatch.sh in the background.
+ORCH_WORKTREE selects the check's cwd; ORCH_RUN_DIR receives NAME.json,
+NAME.summary, NAME.exit, and its log. Repeated names get -r2, -r3, etc.
+This route uses fleet-check on PATH, without fleet-pick, fleet-run, or bd.
+It returns the runner's exit code; unsupported argv produces a rejection report.
+Other dispatch lanes retain their model worker behavior.
+"""
+
 import argparse
 import hashlib
 import json
@@ -123,6 +134,46 @@ def inspect_run(run, effects, remaining):
     return 0
 
 
+def reserve_run(directory, name):
+    directory.mkdir(parents=True, exist_ok=True)
+    attempt = 1
+    while True:
+        stem = directory / (name if attempt == 1 else f'{name}-r{attempt}')
+        try:
+            return str(stem), stem.with_suffix(stem.suffix + '.log').open('x')
+        except FileExistsError:
+            attempt += 1
+
+
+def dispatch_check(name, brief):
+    worktree, directory = run_dir()
+    path = Path(brief)
+    if not path.is_absolute() or path.suffix not in ('.txt', '.md'):
+        raise ValueError('checks needs an absolute JSON brief path ending in .txt or .md')
+    data = json.loads(path.read_text())
+    if (not isinstance(data, dict) or set(data) != {'command'} or not isinstance(data['command'], list)
+            or not data['command'] or not all(isinstance(word, str) for word in data['command'])):
+        raise ValueError('check brief must contain only a command array of argv strings')
+    prefix, log = reserve_run(directory, name)
+    report = Path(prefix + '.json')
+    command = ['fleet-check', '--report', str(report), '--', *data['command']]
+    try:
+        Path(prefix + '.command.json').write_text(json.dumps(command) + '\n')
+        with log:
+            code = subprocess.run(command, cwd=worktree, stdin=subprocess.DEVNULL,
+                                  stdout=log, stderr=log).returncode
+        code = code if code >= 0 else 128 - code
+        outcome = json.loads(report.read_text())['outcome'] if report.exists() else 'report_missing'
+    except OSError as error:
+        log.close()
+        code, outcome = 2, 'dispatch_error'
+        Path(prefix + '.log').write_text(str(error) + '\n')
+    Path(prefix + '.summary').write_text(f'Check {name}: {outcome}; exit {code}\nReport: {report}\n')
+    Path(prefix + '.exit').write_text(str(code) + '\n')
+    print(f'{name}: {outcome}; run {prefix}')
+    return code
+
+
 def run_dir():
     worktree = Path(os.environ['ORCH_WORKTREE']).resolve()
     return worktree, Path(os.environ.get('ORCH_RUN_DIR', worktree / 'docs/superpowers/bead-runs')).resolve()
@@ -134,10 +185,49 @@ def identifier(value):
     return value
 
 
-def dispatch(bead, lane, extra, yolo, small_round=False, small_round_kind=None):
+def store_environment(directory):
+    env = os.environ.copy()
+    override = env.get('BEADS_DIR')
+    message = 'Cannot resolve an existing goal store; set BEADS_DIR to its directory.'
+    if override is not None:
+        store = Path(override).resolve()
+        if not override or not store.is_dir():
+            raise ValueError(message)
+        env['BEADS_DIR'] = str(store)
+        discovery = store
+    else:
+        discovery = directory
+        while not discovery.is_dir():
+            discovery = discovery.parent
+        checkout = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=discovery,
+                                  capture_output=True, text=True)
+        if checkout.returncode:
+            raise ValueError(message)
+    located = subprocess.run(['bd', 'where', '--json'], cwd=discovery, env=env,
+                             capture_output=True, text=True)
+    if located.returncode:
+        raise ValueError(message)
+    location = json.loads(located.stdout)
+    resolved = Path(location['path']).resolve()
+    database = location.get('database_path')
+    # bd can report a configuration-only directory alongside an ancestor's database.
+    if (not resolved.is_dir() or not database or not Path(database).exists() or
+            not Path(database).resolve().is_relative_to(resolved) or
+            (override is not None and
+             Path(location.get('redirected_from', location['path'])).resolve() != store)):
+        raise ValueError(message)
+    env['BEADS_DIR'] = str(resolved)
+    return env
+
+
+def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review,
+             small_round=False, small_round_kind=None):
+    if lane == 'checks':
+        return dispatch_check(bead, extra)
     worktree, directory = run_dir()
     if small_round != (small_round_kind is not None):
         raise ValueError('--small-round requires --small-round-kind edit or readback, and vice versa')
+    env = store_environment(directory)
     recovery, previous_prefix = None, None
     previous = [log for log in records(directory, bead) if log.with_suffix('.pid').exists()]
     if previous:
@@ -152,7 +242,7 @@ def dispatch(bead, lane, extra, yolo, small_round=False, small_round_kind=None):
             recovery = json.loads(recovery_file.read_text())
             if recovery['digest'] != effects_snapshot(worktree, directory, previous_prefix)['digest']:
                 raise ValueError('replacement held: partial effects changed after inspection')
-    child = json.loads(subprocess.check_output(['bd', 'show', bead, '--json'], cwd=worktree))[0]
+    child = json.loads(subprocess.check_output(['bd', 'show', bead, '--json'], cwd=worktree, env=env))[0]
     tiers = [label for label in child.get('labels', []) if label.startswith('tier:')]
     if (len(tiers) != 1 or tiers[0] not in ('tier:cheap', 'tier:mid', 'tier:top')
             or not child.get('acceptance_criteria')):
@@ -164,24 +254,26 @@ def dispatch(bead, lane, extra, yolo, small_round=False, small_round_kind=None):
     branch = subprocess.check_output(['git', 'symbolic-ref', '--short', 'HEAD'],
                                      cwd=worktree, text=True).strip()
     start = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=worktree, text=True).strip()
-    directory.mkdir(parents=True, exist_ok=True)
-    attempt = 1
-    while True:
-        stem = directory / (bead if attempt == 1 else f'{bead}-r{attempt}')
-        try:
-            log = stem.with_suffix(stem.suffix + '.log').open('x')
-            break
-        except FileExistsError:
-            attempt += 1
-    prefix = str(stem)
-    picked = subprocess.run(['fleet-pick', '--lane', lane, '--json', '--wave', goal], cwd=worktree,
-                            capture_output=True, text=True)
+    prefix, log = reserve_run(directory, bead)
+    request = ['fleet-pick', '--lane', lane, '--json', '--wave', goal]
+    for family in author_families:
+        request.extend(['--author-family', family])
+    for family in reviewed_families:
+        request.extend(['--reviewed-family', family])
+    if review:
+        request.append('--review')
+    picked = subprocess.run(request, cwd=worktree, capture_output=True, text=True)
     Path(prefix + '.pick.json').write_text(picked.stdout)
     log.write(picked.stderr)
     log.flush()
     if picked.returncode:
         log.close()
         Path(prefix + '.exit').write_text(str(picked.returncode) + '\n')
+        if 'Review blocked:' in picked.stderr:
+            message = f'Review blocked: {bead}; lane: {lane}; ' + picked.stderr.strip()
+            notes = child.get('notes', '') or ''
+            subprocess.run(['bd', 'update', bead, '--status', 'blocked', '--notes',
+                            (notes + '\n' + message).strip()], cwd=worktree, env=env, check=True)
         sys.stderr.write(picked.stderr)
         return picked.returncode
     try:
@@ -189,16 +281,28 @@ def dispatch(bead, lane, extra, yolo, small_round=False, small_round_kind=None):
         if pick['tier'] != tiers[0].removeprefix('tier:'):
             raise ValueError('picked lane tier differs from the child tier')
         prompt = (
-            f'Read child {bead} and goal {goal} with bd show. Work in {worktree} on branch {branch}.\n'
+            f'Read child {bead} and goal {goal} with bd show, one issue per bd call. '
+            f'Work in {worktree} on branch {branch}.\n'
             f'Starting commit: {start}\n'
             'Write the files this bead names and its notes; change nothing else.\n'
             'Do only this child. Append evidence for every done-condition clause to its notes.\n'
+            'Start every appended bead note with its date from date -u.\n'
+            'For trial children within an authorized exploration goal: '
+            'Read the trial cost limit, stopping criterion, and separate output from the bead or brief; '
+            'if any is missing, record what is pending and stop. '
+            'Keep methods with demonstrated useful cases, recording supported examples and failures '
+            'even when they cannot finish the whole goal. '
+            'In its existing notes, record a dated entry with the question, method, inputs, code version, '
+            'result, evidence location, and resulting decision.\n'
             'Use writing-for-humans for prose. '
             f'Commit the named changes on {branch} and leave the bead in_progress for review.\n'
             'Leave pushes, PR creation, and deployment to the owning session.\n'
             'You have no later turn: if blocked, record what is pending in its notes and stop.\n'
-            'When the bead, goal, code, and repo conventions leave more than one defensible answer, '
+            'When the bead, goal, code, and repo conventions leave more than one defensible answer '
+            'that a bounded trial within the authorized exploration cannot settle, '
             'record the options and end with DECISION: followed by the question. '
+            'For choices a bounded trial within the authorized exploration can settle, '
+            'record each direction as proposed trial work in its notes and summary, and stop. '
             'Make small calls with a conventional default and note them in the bead.\n'
             'Finish with a summary of at most five lines: outcome, evidence, and pending work.\n'
             f'Summary file: {prefix}.summary\n'
@@ -228,10 +332,10 @@ def dispatch(bead, lane, extra, yolo, small_round=False, small_round_kind=None):
         else:
             raise ValueError('unsupported picked CLI family')
         Path(prefix + '.command.json').write_text(json.dumps(command))
-        subprocess.run(['bd', 'update', bead, '--claim'], cwd=worktree,
+        subprocess.run(['bd', 'update', bead, '--claim'], cwd=worktree, env=env,
                        stdout=log, stderr=log, check=True)
         process = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '_run', prefix],
-                         cwd=worktree, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
         Path(prefix + '.pid').write_text(str(process.pid) + '\n')
         if recovery:
@@ -585,9 +689,16 @@ def main():
                        help='opt in to a 600-second stop-and-report deadline; replacement stays manual')
     start.add_argument('--small-round-kind', choices=('edit', 'readback'),
                        help='declare a bounded edit or readback in the recorded brief; never research, builds, or waits')
+    start.add_argument('--author-family', action='append', default=[],
+                       choices=('anthropic', 'openai', 'google'),
+                       help="pending writer of the reviewed artifact; see fleet-pick --help")
+    start.add_argument('--reviewed-family', action='append', default=[],
+                       choices=('anthropic', 'openai', 'google'),
+                       help="writer whose contributions completed cross-family review")
+    start.add_argument('--review', action='store_true', help='review through an untagged lane, including model.*')
     start.add_argument('bead', type=identifier)
-    start.add_argument('effort', help='named picker lane; the pick supplies model effort and arguments')
-    start.add_argument('extra', nargs='?', default='')
+    start.add_argument('effort', help='picker lane, or checks to run fleet-check without a model')
+    start.add_argument('extra', nargs='?', default='', help='extra model instructions, or absolute JSON brief for checks')
     result = sub.add_parser('result')
     result.add_argument('beads', nargs='+', type=identifier)
     wait = sub.add_parser('wait', help='wait for one recorded run and deliver its supervisor summary and status')
@@ -614,7 +725,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == 'dispatch':
-            return dispatch(args.bead, args.effort, args.extra, args.yolo, args.small_round, args.small_round_kind)
+            return dispatch(args.bead, args.effort, args.extra, args.yolo, args.author_family,
+                            args.reviewed_family, args.review, args.small_round, args.small_round_kind)
         if args.action == 'result':
             return results(args.beads)
         if args.action == 'wait':

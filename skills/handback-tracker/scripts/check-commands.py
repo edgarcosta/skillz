@@ -3,7 +3,10 @@
 
 Print LINE:COL rule for each hit, with positions starting at 1.
 Exit 0: clean or no shell blocks; 1: hits; 2: bad arguments or unreadable input.
-This checks command formatting, not shell syntax or command safety.
+Pushes also require resolvable checkouts and raw remote URLs.
+GitHub remotes must store git@github.com:OWNER/REPO.git; Git rewrites are ignored.
+Use --checkout for commands without cd or git -C; it defaults to this directory.
+This does not execute draft commands or validate shell syntax.
 """
 
 import argparse
@@ -12,6 +15,8 @@ from pathlib import Path
 import re
 import shlex
 import sys
+import subprocess
+from urllib.parse import urlsplit
 
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})([^\r\n]*)$")
@@ -51,7 +56,7 @@ def logged_pipe(line):
     return bool(match and TOKEN.fullmatch(match[1]) and absolute(match[1], tilde=True))
 
 
-def transfers(tokens):
+def transfer_urls(tokens):
     words = [token[0] for token in tokens]
     for index, word in enumerate(words):
         if word != "git":
@@ -61,8 +66,11 @@ def transfers(tokens):
             option = words[index]
             index += 2 if option in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env") else 1
         if index < len(words) and words[index] in ("push", "fetch", "pull"):
-            return True
-    return False
+            for token in tokens[index + 1:]:
+                if token[0] in ("&&", ";", "|", "||", "|&", "{", "}", "(", ")"):
+                    break
+                if "github.com" in token[0]:
+                    yield token.start() + token[0].index("github.com") + 1
 
 
 def unquoted_single(line, hide_double=False):
@@ -119,8 +127,7 @@ def check_line(line, final):
         command = raw in ("&&", ";", "|", "||", "|&", "{", "}")
         if raw in ("|", "||", "|&") and not logged_pipe(line):
             hits.extend((token.start() + offset + 1, "pipe") for offset in range(raw.count("|")))
-    if transfers(tokens) and "github.com" in line:
-        hits.append((line.index("github.com") + 1, "named-remote"))
+    hits.extend((column, "named-remote") for column in transfer_urls(tokens))
     return sorted(hits)
 
 
@@ -318,17 +325,178 @@ def posting_files(block):
     return paths, hits, inline
 
 
-def check_block(block):
-    nonblank = [number for number, line in block if line.strip()]
-    hits = [(number, column, rule) for number, line in block
-            for column, rule in check_line(line, not nonblank or number == nonblank[-1])]
-    hits.extend(posting_files(block)[1])
+def git_read(checkout, *args):
+    if checkout is None:
+        return None
+    try:
+        result = subprocess.run(["git", "-C", str(checkout), *args],
+                                capture_output=True, text=True)
+    except (OSError, UnicodeError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def github_ssh(url):
+    scp = re.fullmatch(r"(?:[^/@:]+@)?github\.com:(.+)", url, re.IGNORECASE)
+    if scp:
+        path = scp[1]
+    else:
+        try:
+            parsed = urlsplit(url)
+            if parsed.hostname is None or parsed.hostname.lower() != "github.com":
+                return None
+            path = parsed.path.lstrip("/")
+        except ValueError:
+            return None
+    path = path.removesuffix("/").removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", path):
+        return ""
+    return "git@github.com:" + path + ".git"
+
+
+def check_remote(checkout, remote, additions, setup_url=None):
+    root = git_read(checkout, "rev-parse", "--show-toplevel")
+    if root is None:
+        return "push-checkout-unresolved: supply a task checkout with --checkout, cd, or git -C; rerun the checker"
+    if not remote or remote.startswith("-") or any(c in remote for c in "/:$`\\"):
+        return "push-remote-unresolved: use an explicit configured remote name; rerun the checker"
+    key = (Path(root.strip()).resolve(), remote)
+    if setup_url is not None:
+        remotes = git_read(checkout, "remote")
+        if remotes is None:
+            return "push-remote-unresolved: cannot read remote names; rerun the checker"
+        if remote in remotes.splitlines() or key in additions:
+            return "remote-add-exists: remove the remote add command for %s; rerun the checker" % shlex.quote(remote)
+        canonical = github_ssh(setup_url)
+        if not setup_url or canonical == "":
+            return "push-remote-unresolved: cannot resolve setup URL; rerun the checker"
+        if canonical is not None and setup_url != canonical:
+            return "new-github-remote: use %s in remote add; rerun the checker" % canonical
+        additions[key] = setup_url
+    if key in additions:
+        return None
+    for field in ("url", "pushurl"):
+        raw = git_read(checkout, "config", "--null", "--get-all", "remote.%s.%s" % (remote, field))
+        if raw is None and field == "pushurl":
+            # An absent pushurl uses url; other config failures must still block.
+            if git_read(checkout, "config", "--list") is not None:
+                continue
+        if not raw:
+            return ("push-remote-unresolved: cannot read raw remote URL for %s in %s; "
+                    "configure the remote locally, then rerun the checker" % (shlex.quote(remote), shlex.quote(str(checkout))))
+        urls = raw.removesuffix("\0").split("\0")
+        for url in urls:
+            canonical = github_ssh(url)
+            if not url or canonical == "":
+                return "push-remote-unresolved: cannot resolve raw GitHub URL; rerun the checker"
+            if canonical is not None and url != canonical:
+                repair = ["git", "-C", str(checkout), "remote", "set-url"]
+                if field == "pushurl":
+                    repair.append("--push")
+                repair.extend([remote, canonical])
+                if len(urls) > 1:
+                    parsed = urlsplit(url)
+                    pattern = re.escape(url)
+                    if parsed.username is not None:
+                        pattern = re.escape(parsed.scheme + "://") + "[^/]*@" + re.escape(url.split("@", 1)[1])
+                    repair.append("^" + pattern + "$")
+                return "stored-github-remote: run %s locally, then rerun the checker" % shlex.join(repair)
+    return None
+
+
+def check_git(words, checkout, additions):
+    index, task = 1, checkout
+    while index < len(words) and words[index].startswith("-"):
+        option = words[index]
+        if option == "-C" and index + 1 < len(words):
+            path = Path(words[index + 1]).expanduser()
+            task = path if path.is_absolute() else task / path if task is not None else None
+            index += 2
+        elif option in ("--no-pager", "--no-optional-locks"):
+            index += 1
+        else:
+            if "push" in words[index:]:
+                return "push-checkout-unresolved: unsupported Git context; use cd or git -C and rerun the checker"
+            return None
+    if index + 4 == len(words) and words[index:index + 2] == ["remote", "add"]:
+        return check_remote(task, words[index + 2], additions, words[index + 3])
+    if index == len(words) or words[index] != "push":
+        return None
+    index += 1
+    remote = None
+    while index < len(words):
+        word = words[index]
+        if word in ("--repo", "-o", "--push-option", "--receive-pack", "--exec"):
+            if word == "--repo" and index + 1 < len(words):
+                remote = words[index + 1]
+            index += 2
+        elif word.startswith("--repo="):
+            remote = word.split("=", 1)[1]
+            index += 1
+        elif word == "--":
+            index += 1
+            break
+        elif word.startswith("-"):
+            index += 1
+        else:
+            break
+    if remote is None and index < len(words):
+        remote = words[index]
+    if remote and "github.com" in remote and re.search(r"://|@github\.com:", remote):
+        return None
+    return check_remote(task, remote, additions)
+
+
+def check_block(lines, checkout=None):
+    hits = list(posting_files(lines)[1])
+    task = Path(checkout).expanduser().resolve() if checkout is not None else Path.cwd()
+    complex_context = False
+    additions = {}
+    nonblank = [number for number, line in lines if line.strip()]
+    for number, line in lines:
+        for column, rule in check_line(line, not nonblank or number == nonblank[-1]):
+            hits.append((number, column, rule))
+        commands, command = [], []
+        for token in TOKEN.finditer(line):
+            raw = token[0]
+            if raw.startswith("#") and (token.start() == 0 or line[token.start() - 1].isspace()):
+                break
+            if raw in ("&&", ";", "|", "||", "|&", "{", "}", "(", ")"):
+                if raw in ("(", ")"):
+                    complex_context = True
+                commands.append(command)
+                command = []
+            else:
+                command.append(raw)
+        commands.append(command)
+        for command in commands:
+            if not command:
+                continue
+            try:
+                words = [shlex.split(word)[0] for word in command]
+            except (ValueError, IndexError):
+                if "push" in command:
+                    hits.append((number, 1, "push-checkout-unresolved: cannot parse push; rerun the checker"))
+                continue
+            if words[0] == "cd":
+                if len(words) == 2:
+                    path = Path(words[1]).expanduser()
+                    task = path if path.is_absolute() else task / path if task is not None else None
+                else:
+                    task = None
+            elif words[0] == "git":
+                rule = check_git(words, None if complex_context else task, additions)
+                if rule:
+                    hits.append((number, 1, rule))
+            elif (words[0] in ("command", "env", "exec", "sudo") or "=" in words[0]) and "git" in words and "push" in words:
+                hits.append((number, 1, "push-checkout-unresolved: use a direct git push and rerun the checker"))
     return sorted(set(hits))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("draft", metavar="DRAFT.md")
+    parser.add_argument("--checkout", type=Path, help="task checkout (default: current directory)")
     args = parser.parse_args()
     try:
         source = Path(args.draft).read_text(encoding="utf-8")
@@ -337,7 +505,7 @@ def main():
         return 2
     found = False
     for block in shell_blocks(source):
-        for number, column, rule in check_block(block):
+        for number, column, rule in check_block(block, args.checkout):
             print("%d:%d %s" % (number, column, rule))
             found = True
     return int(found)

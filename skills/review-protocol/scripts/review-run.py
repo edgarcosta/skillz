@@ -3,7 +3,7 @@
 only judgment.
 
 Subcommands are added by the tasks that need them. Exit codes: 0 ok; 1 a
-negative answer (continue, drifted, empty change); 2 usage or missing input;
+negative answer or incomplete lane; 2 usage or missing input;
 3 copy or write refused because the document changed since its hash was recorded.
 """
 import argparse
@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import signal
 import shutil
 import subprocess
 import sys
@@ -45,6 +47,7 @@ def cmd_new(args):
     if d.exists():
         raise Usage("run directory already exists: %s" % d)
     d.mkdir(parents=True)
+    (d / "lanes").mkdir()
     (d / "run.json").write_text(json.dumps(
         {"id": rid, "prefix": args.prefix, "created": utc_stamp()}, indent=2) + "\n")
     print(rid)
@@ -227,20 +230,20 @@ def source_specs(args):
     return specs
 
 
-def load_sources(d, specs):
-    manifest = d / "sources.json"
+def load_sources(d, specs, name="sources", role="source"):
+    manifest = d / (name + ".json")
     if manifest.exists():
         try:
             rows = json.loads(manifest.read_text())
         except (ValueError, OSError) as e:
-            raise Usage("invalid sources.json: %s" % e)
+            raise Usage("invalid %s: %s" % (manifest.name, e))
         declared = [(kind, str(path)) for kind, path in specs]
         try:
             recorded = [(row["kind"], row["original"]) for row in rows]
         except (KeyError, TypeError) as e:
-            raise Usage("invalid sources.json: %s" % e)
+            raise Usage("invalid %s: %s" % (manifest.name, e))
         if declared != recorded:
-            raise Usage("source set differs from frozen run sources")
+            raise Usage("input set differs from frozen run %s" % manifest.name)
         result = []
         try:
             for row in rows:
@@ -250,15 +253,22 @@ def load_sources(d, specs):
                     raise Usage("changed frozen source: %s" % stored)
                 result.append((row, body))
         except (KeyError, TypeError) as e:
-            raise Usage("invalid sources.json: %s" % e)
+            raise Usage("invalid %s: %s" % (manifest.name, e))
         return result, None
     result = []
     for index, (kind, original) in enumerate(specs):
         body = read_required(original)
-        stored = d / "sources" / ("%02d-%s.bin" % (index, kind))
+        stored = d / name / ("%02d-%s.bin" % (index, kind))
         data = body.encode("utf-8", "surrogateescape")
-        result.append((input_record("source", kind, original, stored, data), body))
+        result.append((input_record(role, kind, original, stored, data), body))
     return result, manifest
+
+
+def load_goals(proto, d=None):
+    path = (proto / "goals.md").resolve()
+    if d is None:
+        return [(None, read_required(path))], None
+    return load_sources(d, [("goals", path)], name="goals", role="template")
 
 
 def cmd_audit_brief(args, d, proto, skill):
@@ -283,6 +293,9 @@ def cmd_audit_brief(args, d, proto, skill):
 
     add("template", args.type, proto / (args.type + ".md"),
         input_dir / "00-template.bin", lambda body: body.rstrip("\n") + "\n")
+    goals, new_goals_manifest = load_goals(proto, d)
+    inputs.extend(goals)
+    parts.append(section("Review goals", goals[0][1]))
     add("template", args.type + "-addendum", skill / (args.type + "-addendum.md"),
         input_dir / "01-addendum.bin",
         lambda body: section("%s addendum from %s" % (args.type, args.skill), body))
@@ -353,6 +366,9 @@ def cmd_audit_brief(args, d, proto, skill):
         for row, body in sources:
             write_text(row["stored"], body)
         write_text(new_manifest, json.dumps([row for row, _ in sources], indent=2) + "\n")
+    if new_goals_manifest is not None:
+        (d / "goals").mkdir(exist_ok=True)
+        write_text(new_goals_manifest, json.dumps([row for row, _ in goals], indent=2) + "\n")
     input_dir.mkdir()
     for row, body in inputs:
         if row["role"] != "source":
@@ -377,6 +393,8 @@ def cmd_brief(args):
     if args.source or args.rules or args.candidate:
         raise Usage("--source, --rules and --candidate require audit-changes")
     parts = [read_required(proto / ("%s.md" % args.type)).rstrip("\n") + "\n"]
+    goals, _ = load_goals(proto)
+    parts.append(section("Review goals", goals[0][1]))
     parts.append(section("%s addendum from %s" % (args.type, args.skill),
                          read_required(skill / ("%s-addendum.md" % args.type))))
     lens = skill / "lenses" / ("%s.md" % args.lane)
@@ -445,6 +463,107 @@ def cmd_dispatch(args):
     prompt, receipt, _ = lane_paths(d, args.lane)
     print("Read and follow the COMPLETE prompt in this file:\n%s\nReceipt: %s" %
           (prompt.resolve(), receipt.resolve()))
+    return 0
+
+
+def stop_worker(proc):
+    """Nested reviewers can start new sessions outside the worker's process group."""
+    rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
+    parents = [tuple(map(int, row.split())) for row in rows.splitlines()]
+    descendants = [proc.pid]
+    for parent in descendants:
+        descendants.extend(pid for pid, ppid in parents if ppid == parent)
+    for pid in reversed(descendants):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait()
+
+
+def cmd_run_lane(args):
+    d = run_dir_of(args.run_dir).resolve()
+    lane_paths(d, args.lane)
+    if args.timeout <= 0:
+        raise Usage("timeout must be positive")
+    try:
+        pick = json.loads(read_required(Path(args.pick)))
+        wrapper = pick["wrapper"]
+        raw = pick["args"]
+        argv = shlex.split(raw) if isinstance(raw, str) else raw
+        if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+            raise ValueError("args must be a string or an argv list")
+    except (ValueError, KeyError, TypeError) as e:
+        raise Usage("invalid pick: %s" % e)
+    lanes = d / "lanes"
+    lanes.mkdir(exist_ok=True)
+    stem = lanes / args.lane
+    result = stem.with_name(stem.name + ".result.md")
+    stdout = stem.with_name(stem.name + ".stdout")
+    stderr = stem.with_name(stem.name + ".stderr")
+    status = stem.with_name(stem.name + ".exit")
+    for path in (result, stdout, stderr, status):
+        path.unlink(missing_ok=True)
+    if args.task_file:
+        task_file = stem.with_name(stem.name + ".task.md")
+        data = read_required(Path(args.task_file))
+        if not data.strip():
+            raise Usage("empty task file: %s" % args.task_file)
+        write_text(task_file, data)
+        task_hash = sha256_file(task_file)
+        task = "Read and follow the COMPLETE prompt in this file:\n%s" % task_file
+    else:
+        if not verify_brief(d, args.lane):
+            print("review-run: brief drifted: %s" % args.lane, file=sys.stderr)
+            status.write_text("1\n")
+            return 1
+        prompt, receipt, _ = lane_paths(d, args.lane)
+        task = "Read and follow the COMPLETE prompt in this file:\n%s\nReceipt: %s" % (
+            prompt.resolve(), receipt.resolve())
+    command = ["fleet-run", wrapper]
+    if isinstance(wrapper, str) and wrapper.startswith("codex"):
+        command += ["exec"] + argv
+        if args.yolo:
+            command += ["--dangerously-bypass-approvals-and-sandbox"]
+        command += ["--output-last-message", str(result), task]
+        output = stdout
+    elif isinstance(wrapper, str) and (wrapper.startswith("claude") or wrapper == "agy"):
+        command += ["-p", task] + argv
+        if wrapper == "agy":
+            command += ["--print-timeout", "%ss" % args.timeout]
+        if args.yolo:
+            command += ["--dangerously-skip-permissions"]
+        output = result
+    else:
+        raise Usage("unknown wrapper: %s" % wrapper)
+    error = None
+    with output.open("wb") as out, stderr.open("wb") as err:
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=err, start_new_session=True)
+            try:
+                code = proc.wait(timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                stop_worker(proc)
+                code, error = 124, "worker timed out"
+        except OSError as e:
+            code, error = 127, str(e)
+    if code != 0:
+        if output.is_file():
+            with stderr.open("ab") as err:
+                err.write(b"\n" + output.read_bytes())
+        error = error or "worker exited %s" % code
+    elif not result.is_file() or not result.read_bytes().strip():
+        code, error = 1, "missing or empty result"
+    elif (args.task_file and sha256_file(task_file) != task_hash
+          or not args.task_file and not verify_brief(d, args.lane)):
+        code, error = 1, "brief drifted after dispatch"
+    status.write_text("%s\n" % code)
+    if error:
+        print("review-run: %s: %s\n%s" % (args.lane, error, stderr.read_text(errors="replace")),
+              file=sys.stderr)
+        return 1
+    print(result)
     return 0
 
 
@@ -598,6 +717,13 @@ def build_parser():
     dp = sub.add_parser("dispatch", help="print the fixed read-file instruction")
     dp.add_argument("run_dir"); dp.add_argument("--lane", required=True)
     dp.set_defaults(fn=cmd_dispatch)
+    rl = sub.add_parser("run-lane", help="dispatch a picked CLI lane and check its result")
+    rl.add_argument("run_dir"); rl.add_argument("--lane", required=True)
+    rl.add_argument("--pick", required=True, help="saved fleet-pick JSON")
+    rl.add_argument("--task-file", help="task for a judge or document reviewer without an audit receipt")
+    rl.add_argument("--yolo", action="store_true", help="inherit this session's permission bypass")
+    rl.add_argument("--timeout", type=float, default=1800, help="worker deadline in seconds")
+    rl.set_defaults(fn=cmd_run_lane)
     lg = sub.add_parser("log", help="append a ledger line")
     lg.add_argument("run_dir"); lg.add_argument("kind"); lg.add_argument("text", nargs="+")
     lg.set_defaults(fn=cmd_log)

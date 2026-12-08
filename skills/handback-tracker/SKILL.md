@@ -25,11 +25,15 @@ Each page retains its own source state and responses, and resumes from its own p
 
 ## Before any handback
 
+Before preparing approval or merge steps, identify the pull request this session owns or that the user explicitly assigns here.
+A request naming no pull request targets this session's single reviewed pull request awaiting CI; if there is more than one or none, ask which one.
+A number in pasted text is context; a pull request another session owns or reviews gets no step here unless the user explicitly reassigns it.
+
 Dispatch a mechanical-lane worker to check the draft before handing over commands or decisions,
 in chat or either tracker form. The worker runs this pass; the orchestrator reads its report.
 The tracker owner still reads responses at the start of each user turn; see [Publish and read back](#publish-and-read-back), step 4.
 
-1. Run `scripts/handback-state` for every branch, PR, and issue the handback touches.
+1. Run `python3 -B scripts/handback-state` for every branch, PR, and issue the handback touches.
    Use `--checkout` when a step depends on a checkout's freshness. Check other live state
    through its available tool or script.
 2. Drop steps already done. For state the worker cannot see, say "I can't see X from here"
@@ -45,7 +49,7 @@ The tracker owner still reads responses at the start of each user turn; see [Pub
 
 Before each pointer to a push or PR step, including an earlier page, run `python3 -B scripts/handback-page.py pointer STATE.json STEP_ID`; on exit 2, warn the user and refresh that step ahead of queued page updates.
 
-The scripts live beside this skill. Run `scripts/handback-state --help` for selectors:
+The scripts live beside this skill. Run `python3 -B scripts/handback-state --help` for selectors:
 `--branch REMOTE BRANCH`, `--pr REPO NUMBER`, `--pr-branch REPO OWNER:BRANCH`,
 `--issue REPO NUMBER`, `--issue-title REPO TITLE`, and `--checkout PATH REMOTE`.
 Repeat selectors for multiple items; `-C PATH` selects the local checkout for branch checks.
@@ -74,6 +78,8 @@ and describes its targets in words. Link existing remote targets, give absolute 
 and identify objects the command will create. Success says what proves
 it worked and who checks. Follow the Handbacks rules in your global instructions for runnable
 commands and readable `tee` logs. Keep secret values off the hosted page.
+
+Compare each set's membership and plain-language descriptions with the actual source; use a shared choice when it applies to all items, or grouped individual cards when choices may differ.
 
 The JSON fields are:
 
@@ -225,9 +231,12 @@ A chat message starts the readback even when it concerns something else; there i
    `STATE.json` using the fields above. Edit only the source JSON; render the page with:
 
    ```bash
-   python3 -B <this directory>/scripts/handback-page.py render STATE.json -o PAGE.html
+   python3 -B <this directory>/scripts/handback-page.py render STATE.json -o PAGE.html --responses DBDIR
    ```
 
+   Use the readback's `DBDIR`; for the first publish, create an empty directory.
+   Render exits 2 and lists open steps with current picks or ticks; settle them before rendering.
+   For a pick needing clarification, preserve its choice in `context`, delete its `picks` document as for ticks below, and read again.
    Render checks and saves `<state stem>.numbers.json` beside the state file automatically.
    Keep this sidecar with the state across sessions; it reserves numbers even for removed steps.
 3. Publish `PAGE.html` with the Artifact tool, explicitly declaring `capabilities: {db:{}}`.
