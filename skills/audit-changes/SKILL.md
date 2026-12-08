@@ -70,7 +70,12 @@ Each validator returns exactly one disposition, `confirm`, `reject` or `needs-co
 
 Severity uses one scale. High means security, data loss or corruption, or a wrong result. Medium means incorrect behaviour on a reachable input the change did not intend, with bounded impact. Low means correct but misleading or fragile. An instruction finding takes the severity of the consequence its rule states, and medium when the rule states none.
 
-After the dispatching-agents retry step, a failed dispatch or picker exit 3 or 5 is a coverage gap. Log it with `review-run log <run-dir> gap <lane>: <command and its output>`, continue with the remaining lanes, and never retry, reroute, or substitute a different venue, account, vendor or model, even when the failure looks transient. The run stops early only when every finder lane failed, in which case report that and the gaps rather than an empty findings list. If no subagent mechanism exists or current policy forbids delegation, do not substitute a solo audit: explain that independent finding and validation cannot be performed honestly, then ask how to proceed.
+For a failed dispatch, first run the dispatching-agents retry step.
+If it returns a new pick, dispatch that pick before deciding whether the lane has a coverage gap.
+A dispatch still failed after that step, or picker exit 3 or 5, is a coverage gap.
+Log it with `review-run log <run-dir> gap <lane>: <command and its output>`, continue with the remaining lanes, and never retry, reroute, or substitute a different venue, account, vendor or model, even when the failure looks transient.
+The run stops early only when every finder lane failed, in which case report that and the gaps rather than an empty findings list.
+If no subagent mechanism exists or current policy forbids delegation, do not substitute a solo audit: explain that independent finding and validation cannot be performed honestly, then ask how to proceed.
 
 ## 6. Report confirmed findings
 

@@ -188,7 +188,7 @@ class ShortDecisionsTest(unittest.TestCase):
                     self.assertIn(field, result.stderr)
                     self.assertEqual(output, "")
 
-    def test_conversion_keeps_long_proposal_editable_with_its_vote(self):
+    def test_conversion_keeps_long_proposal_renderable_with_its_vote(self):
         proposal = "Start the two smallest fixes now and hold the third until the release approval lands"
         state = {"title": "Release tracker", "goal": "Finish release", "now": "Review choices",
                  "updated": "2026-12-03", "after": [], "sessions": [], "done": [], "side_notes": [],
@@ -210,10 +210,8 @@ class ShortDecisionsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             state = json.loads(converted.read_text())
             step = state["steps"][0]
-            self.assertEqual(step["options"][1]["label"], proposal)
+            self.assertLessEqual(len(step["options"][1]["label"].split()), 12)
             self.assertEqual(step["jury"]["support"][0]["option"], "B")
-            step["options"][1]["label"] = "Start two fixes and hold the third"
-            converted.write_text(json.dumps(state))
             for markdown in (False, True):
                 output = work / ("page.md" if markdown else "page.html")
                 command = [sys.executable, "-B", str(SCRIPT), "render", str(converted), "-o", str(output)]
@@ -222,7 +220,7 @@ class ShortDecisionsTest(unittest.TestCase):
                 result = subprocess.run(command, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 page = output.read_text()
-                self.assertIn("Start two fixes and hold the third", page)
+                self.assertIn(step["options"][1]["label"], page)
                 self.assertIn("Proposed by: Blue", page)
                 self.assertIn("PICK choice: new: " + proposal, page)
 

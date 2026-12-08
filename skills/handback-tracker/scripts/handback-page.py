@@ -1280,6 +1280,10 @@ def convert_jury(state, args):
             step["options"].append({"id": oid, "label": proposal, "proposed": True})
         step["jury"]["support"] = [dict(juror=row["juror"], option=option, conditional=conditional, outcome=outcome)
                                    for row, option, conditional, outcome in jury_rows(step)]
+        # Resolve full proposals before shortening labels; source replies retain the exact text.
+        for option in step["options"]:
+            if option.get("proposed") and len(option["label"].split()) > 12:
+                option["label"] = " ".join(option["label"].split()[:12])
     named = any("label" in step["jury"] for step in targets)
 
     def caption(step):
