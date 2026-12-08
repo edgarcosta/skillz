@@ -71,7 +71,7 @@ For each open decision, read `../i-have-adhd/SKILL.md` when present and apply it
 to the title, context, recommendation, and option labels only. When absent, lead with the choice, make the next action
 obvious, and remove tangents. Context states the concrete event that went wrong, the choice,
 and what happens if the user does nothing. Render enforces the short form: title at most 15 words;
-context at most 3 sentences and 60 words; recommendation at most 2 sentences; option labels at most
+context prose outside tables at most 3 sentences and 60 words; recommendation at most 2 sentences; option labels at most
 12 words. Keep the exact jury question in `question`, shown as closed evidence in HTML.
 For each command, Where names the machine and shell. Why explains the command's effect and whether it changes anything,
 and describes its targets in words. Link existing remote targets, give absolute paths for local work and drafts,
@@ -89,7 +89,7 @@ The JSON fields are:
   Without `repo`, `render` exits 2 and names a field containing a bare `#N` that would be linked.
   Command text, questions, juror replies, preview bodies, and appendix text are exempt.
   Write references to other repositories as `owner/name#N`; short forms such as `name#N` stay plain.
-  Refer to steps as "step 3". URLs, `[label](url)`, and `owner/name#N` link on every page.
+  Refer to steps as "step 3". URLs, `[label](url)`, and `owner/name#N` link outside inline code; URL-only code spans also link.
 - Each step: stable `id` and positive integer `num`, `kind` (`command` or `decision`),
   `status` (`open` or `done`), `title`. Optional `priority`, a positive integer with 1 most important,
   orders open members within each group by priority, then `num`, with unprioritized members last; numbers do not change.
@@ -102,7 +102,7 @@ The JSON fields are:
   the renderer uses its prefix (`Panel majority:`, `Mine (no vote):`, or neither) to label the recommended option.
   It shows text beyond the option letter once below the options.
   `options` as objects with `id` and plain `label`; `replies` maps note ids to your answers.
-  Optional `context` explains the choice without chat context.
+  Optional `context` explains the choice without chat context; pipe tables render in both forms.
   Optional `notes` maps the same ids to the user's note text for quotations in both formats.
   Optional `question` keeps the exact source text on the card, after Context and before Options.
   Optional `ruling` records the decision taken; `built` is a list describing what used it, with complete URLs.

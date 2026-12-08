@@ -68,6 +68,106 @@ class ShortDecisionsTest(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True)
             return result, output.read_text() if output.exists() else ""
 
+    def test_pipe_table_keeps_cells_and_surrounding_prose(self):
+        table = ("| Platform | Archive | Notes |\n"
+                 "|---|:---:|---|\n"
+                 "| Linux | `tool.tar.gz` | [Download](https://example.com/linux) |\n"
+                 "| macOS | <script> | A & B |\n"
+                 "| Windows | `tool.zip` | example/project#12 |")
+        context = "Compare platforms.\n" + table + "\nKeep the release pending."
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                result, output = self.render({"context": context}, markdown)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if markdown:
+                    self.assertIn("Compare platforms.\n\n" + table + "\n\nKeep the release pending.", output)
+                else:
+                    expected = ('<table><thead><tr><th>Platform</th><th>Archive</th><th>Notes</th></tr></thead>'
+                                '<tbody><tr><td>Linux</td><td><code>tool.tar.gz</code></td>'
+                                '<td><a href="https://example.com/linux">Download</a></td></tr>'
+                                '<tr><td>macOS</td><td>&lt;script&gt;</td><td>A &amp; B</td></tr>'
+                                '<tr><td>Windows</td><td><code>tool.zip</code></td>'
+                                '<td><a href="https://github.com/example/project/issues/12">example/project#12</a>'
+                                '</td></tr></tbody></table>')
+                    self.assertIn(expected, output)
+                    self.assertIn('<p>Compare platforms.</p>', output)
+                    self.assertIn('<p>Keep the release pending.</p>', output)
+
+    def test_inline_code_keeps_backticks_and_mixed_text_literal(self):
+        for context, content in (("`` echo `date` ``", " echo `date` "),
+                                 ("`Open https://example.com/ <tag>`", "Open https://example.com/ <tag>")):
+            with self.subTest(context=context):
+                result, output = self.render({"context": context})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.count('<code>'), 1)
+                self.assertEqual(output.count('</code>'), 1)
+                self.assertNotIn('<a ', output)
+                self.assertIn('<code>' + escape(content) + '</code>', output)
+
+    def test_inline_url_is_linked_code(self):
+        for url in ("https://github.com/example/project/issues/12?a=1&b=2",
+                    "http://example.com/a_b"):
+            for markdown in (False, True):
+                with self.subTest(url=url, markdown=markdown):
+                    result, output = self.render({"context": "`" + url + "`"}, markdown)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if markdown:
+                        self.assertIn("[`" + url + "`](" + url + ")", output)
+                    else:
+                        self.assertIn('<a href="' + escape(url) + '"><code>' + escape(url) + '</code></a>', output)
+                        self.assertEqual(output.count('<code>'), 1)
+                        self.assertEqual(output.count('</code>'), 1)
+
+    def test_fenced_table_stays_plain_text(self):
+        context = "```text\n| A | B |\n|---|---|\n| C | D |\n```"
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                result, output = self.render({"context": context}, markdown)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(context.replace("|", r"\|").replace("`", r"\`") if markdown else
+                              '<p>' + context + '</p>', output)
+
+    def test_context_cap_excludes_twelve_project_survey(self):
+        table = "| Project | Architecture | Notes |\n|---|---|---|\n" + "\n".join(
+            "| %s | %s | Release archive. |" % row for row in (
+                ("Go", "amd64"), ("Rust", "x86_64"), ("Node.js", "x64"),
+                ("Python", "x86_64"), ("Kubernetes", "amd64"), ("Docker", "x86_64"),
+                ("Deno", "x86_64"), ("Bun", "x64"), ("Zig", "x86_64"),
+                ("Julia", "x86_64"), ("Neovim", "x86_64"), ("Helix", "x86_64")))
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                result, output = self.render({"context": "Compare spellings.\n" + table}, markdown)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if markdown:
+                    self.assertIn(table, output)
+                else:
+                    self.assertIn('<th>Project</th>', output)
+                    self.assertEqual(output.count('<td>Release archive.</td>'), 12)
+                for prose in ("word " * 61, "One. Two! Three? Four."):
+                    result, _ = self.render({"context": prose + "\n" + table}, markdown)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("context exceeds", result.stderr)
+
+    def test_short_table_delimiters_render(self):
+        for separator in ("|-|-|", "|--|--|", "|:-:|-:|"):
+            table = "| A | B |\n" + separator + "\n| C | D |"
+            for markdown in (False, True):
+                with self.subTest(separator=separator, markdown=markdown):
+                    result, output = self.render({"context": table}, markdown)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(table if markdown else
+                                  '<table><thead><tr><th>A</th><th>B</th></tr></thead>'
+                                  '<tbody><tr><td>C</td><td>D</td></tr></tbody></table>', output)
+
+    def test_pipe_line_without_separator_stays_prose(self):
+        for markdown in (False, True):
+            for context, escaped in (("A | B\nChoose either.", "A \\| B\nChoose either."),
+                                     ("Option A |\n---", "Option A \\|\n\\---")):
+                with self.subTest(markdown=markdown, context=context):
+                    result, output = self.render({"context": context}, markdown)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(escaped if markdown else '<p>' + context + '</p>', output)
+
     def test_render_rejects_each_overlong_open_decision_field(self):
         cases = [
             ({"title": "word " * 16}, "title"),

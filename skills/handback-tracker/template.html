@@ -52,6 +52,9 @@ textarea { display: block; width: 100%; min-height: 96px; background: var(--surf
 .reply, .note { border-left: 2px solid var(--line); padding-left: 12px; }
 table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 td, th { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line); }
+.table-scroll { max-width: 100%; overflow-x: auto; margin: 12px 0; }
+.table-scroll table { table-layout: auto; width: max-content; min-width: 100%; }
+.table-scroll td, .table-scroll th { border: 1px solid var(--line); }
 ul, ol { padding-left: 24px; }
 #done-steps { list-style: none; padding: 0; }
 .finished { padding: 8px 0; }

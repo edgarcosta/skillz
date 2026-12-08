@@ -39,7 +39,8 @@ except ImportError:
 
 REPO = r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}(?:#|$))[A-Za-z0-9_.][A-Za-z0-9_.-]*"
 LINK = re.compile(
-    r"\[(?P<label>[^\]\n]*)\]\((?P<target>(?:[^\s<>()]|\([^\s<>()]*\))+)\)"
+    r"(?<!`)(?P<ticks>`+)(?!`)(?P<code>[^\n]+?)(?P=ticks)(?!`)"
+    r"|\[(?P<label>[^\]\n]*)\]\((?P<target>(?:[^\s<>()]|\([^\s<>()]*\))+)\)"
     r"|<(?P<autolink>https?://[^\s<>]+)>"
     r"|(?P<url>https?://[^\s<>\"'\x60]+)"
     r"|(?<![\w./#&=?%+-])(?:(?i:PR|pull[ \t]+request|issue)[ \t]+#?"
@@ -305,6 +306,9 @@ def validate_short_decisions(state):
         fields += [("options.%s.label" % option["id"], option["label"], 12, None)
                    for option in step["options"]]
         for field, value, words, sentences in fields:
+            if field == "context":
+                value = "\n".join(line for kind, lines in text_blocks(value)
+                                  if kind != "table" for line in lines)
             if words is not None and len(value.split()) > words:
                 raise Usage("decision %s %s exceeds %d words" % (sid, field, words))
             if sentences is not None:
@@ -417,6 +421,18 @@ def linked_text(value, repo, markdown=False):
     parts, end = [], 0
     for match in LINK.finditer(value):
         parts.append(text(value[end:match.start()]))
+        if match["code"] is not None:
+            code = text(match["code"])
+            ticks = text(match["ticks"])
+            span = ticks + code + ticks if markdown else '<code>' + code + '</code>'
+            url_match = LINK.fullmatch(match["code"])
+            if url_match and url_match["url"]:
+                url = quote(match["code"], safe="/:?#[]@!$&'*+,;=%-._~")
+                span = ("[`%s`](%s)" % (match["code"], url) if markdown else
+                        '<a href="%s">%s</a>' % (esc(url), span))
+            parts.append(span)
+            end = match.end()
+            continue
         label = match["label"]
         url = match["target"] or match["autolink"] or match["url"]
         tail = ""
@@ -447,28 +463,70 @@ def linked_text(value, repo, markdown=False):
     return "".join(parts)
 
 
+def table_cells(line):
+    cells = re.split(r"(?<!\\)\|", line.strip())
+    if not cells[0]:
+        cells.pop(0)
+    if cells and not cells[-1]:
+        cells.pop()
+    return [cell.strip().replace(r"\|", "|") for cell in cells]
+
+
 def text_blocks(value):
-    if "\n" not in value:
-        return [(False, [value])]
+    lines = value.splitlines() if "\n" in value else [value]
     blocks = []
     current = None
-    for line in value.splitlines():
+    fence = None
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            ticks = marker[1]
+            if fence is None:
+                fence = ticks
+            elif ticks[0] == fence[0] and len(ticks) >= len(fence):
+                fence = None
         if not line.strip():
             current = None
+            index += 1
             continue
-        bullet = line.startswith("- ")
-        if current is None or bullet != current[0]:
-            current = (bullet, [])
+        if fence is None and "|" in line and index + 1 < len(lines) and "|" in lines[index + 1]:
+            header, separator = table_cells(line), table_cells(lines[index + 1])
+            if header and len(header) == len(separator) and all(re.fullmatch(r":?-+:?", cell) for cell in separator):
+                rows = [line, lines[index + 1]]
+                index += 2
+                while index < len(lines) and "|" in lines[index] and lines[index].strip():
+                    rows.append(lines[index])
+                    index += 1
+                blocks.append(("table", rows))
+                current = None
+                continue
+        kind = "list" if line.startswith("- ") else "paragraph"
+        if current is None or kind != current[0]:
+            current = (kind, [])
             blocks.append(current)
-        current[1].append(line[2:] if bullet else line)
+        current[1].append(line[2:] if kind == "list" else line)
+        index += 1
     return blocks
 
 
 def prose_html(value, text, label="", class_name=""):
     parts = []
     prefix = '<strong>%s:</strong> ' % esc(label) if label else ""
-    for bullet, lines in text_blocks(value):
-        if bullet:
+    for kind, lines in text_blocks(value):
+        if kind == "table":
+            if prefix:
+                parts.append('<p>%s</p>' % prefix.rstrip())
+            header = table_cells(lines[0])
+            rows = ['<thead><tr>' + ''.join('<th>%s</th>' % text(cell) for cell in header) + '</tr></thead>']
+            rows.append('<tbody>')
+            for line in lines[2:]:
+                cells = (table_cells(line) + [""] * len(header))[:len(header)]
+                rows.append('<tr>' + ''.join('<td>%s</td>' % text(cell) for cell in cells) + '</tr>')
+            rows.append('</tbody>')
+            parts.append('<div class="table-scroll"><table>' + ''.join(rows) + '</table></div>')
+        elif kind == "list":
             if prefix:
                 parts.append('<p>%s</p>' % prefix.rstrip())
             parts.append('<ul>' + ''.join('<li>%s</li>' % text(line) for line in lines) + '</ul>')
@@ -486,8 +544,12 @@ def prose_html(value, text, label="", class_name=""):
 def prose_md(value, text, label=""):
     parts = []
     prefix = label + ": " if label else ""
-    for bullet, lines in text_blocks(value):
-        if bullet:
+    for kind, lines in text_blocks(value):
+        if kind == "table":
+            if prefix:
+                parts.append(prefix.rstrip())
+            parts.append("\n".join(lines))
+        elif kind == "list":
             if prefix:
                 parts.append(prefix.rstrip())
             parts.append("\n".join("- " + text(line) for line in lines))
