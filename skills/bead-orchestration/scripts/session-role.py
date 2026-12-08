@@ -352,13 +352,24 @@ def shell_operation(data, scope, session):
         return len(arguments) <= 20 and all(IDENTIFIER.fullmatch(arg) for arg in arguments)
     if script != SCRIPTS / 'dispatch.sh' or data.get('run_in_background') is not True:
         return False
+    families = []
+    index = 0
+    while index < len(arguments):
+        if arguments[index] in ('--author-family', '--reviewed-family'):
+            families.extend(arguments[index:index + 2])
+            del arguments[index:index + 2]
+        else:
+            index += 1
     index = 0
     while index < len(arguments) and arguments[index].startswith('-'):
         index += 2 if arguments[index] in ('--small-round-kind', '--force') else 1
     flags, arguments = arguments[:index], arguments[index:]
-    return (options(flags, {'--yolo': None, '--small-round': None, '--read-only': None,
+    family = lambda value: value in ('openai', 'anthropic', 'google')
+    return (options(flags + families, {'--yolo': None, '--small-round': None, '--read-only': None,
                            '--force': lambda value: bool(value) and not value.startswith('-'),
-                           '--small-round-kind': lambda value: value in ('edit', 'readback')})
+                           '--small-round-kind': lambda value: value in ('edit', 'readback'),
+                           '--author-family': family, '--reviewed-family': family},
+                    repeated=('--author-family', '--reviewed-family'))
             and (('--small-round' in flags) == ('--small-round-kind' in flags))
             and len(arguments) in (2, 3) and bool(IDENTIFIER.fullmatch(arguments[0]))
             and bool(IDENTIFIER.fullmatch(arguments[1]))

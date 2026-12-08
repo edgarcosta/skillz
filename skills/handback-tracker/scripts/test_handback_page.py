@@ -1405,6 +1405,11 @@ class CommandPointerCLI(unittest.TestCase):
         gh.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
                       "data=json.loads(Path(os.environ['POINTER_FIXTURE']).read_text())\n"
                       "endpoint=sys.argv[2]\n"
+                      "if endpoint.rsplit('/', 1)[-1].isdigit():\n"
+                      "    collection = 'issues' if '/issues/' in endpoint else 'pulls'\n"
+                      "    row = next((row for row in data.get(collection, []) if row['number'] == int(endpoint.rsplit('/', 1)[-1])), None)\n"
+                      "    if row is None: sys.stderr.write('(HTTP 404)'); sys.exit(1)\n"
+                      "    print(json.dumps(row)); sys.exit()\n"
                       "with open(os.environ['POINTER_FIXTURE']+'.calls', 'a') as log: log.write(endpoint+'\\n')\n"
                       "rows=data['files'] if '/files?' in endpoint else [row for row in data['pulls'] if row['state'] == ('closed' if 'state=closed' in endpoint else 'open')]\n"
                       "print(json.dumps([rows] if '--paginate' in sys.argv else rows))\n")
@@ -1415,6 +1420,97 @@ class CommandPointerCLI(unittest.TestCase):
 
     def set_pulls(self, pulls, files=None):
         (self.work / "pulls.json").write_text(json.dumps(dict(pulls=pulls, files=files or [])))
+
+    def live_stack(self):
+        self.live_branch()
+        self.git("remote", "rename", "origin", "upstream")
+        base = self.git("rev-parse", "HEAD")
+        for branch in ("fix/demo", "fix/middle", "fix/top"):
+            if branch != "fix/demo":
+                self.git("branch", branch)
+            self.git("push", "upstream", branch)
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "fix")
+        for branch in ("fix/middle", "fix/top"):
+            self.git("branch", "-f", branch, "HEAD")
+        shared = self.step["live"]
+        shared.pop("branch")
+        shared.pop("head")
+        shared.pop("remote_sha")
+        shared.update(remote="upstream", branches=[dict(branch=branch, head="contributor:" + branch,
+                      remote_sha=base) for branch in ("fix/demo", "fix/middle", "fix/top")])
+        self.step.update(command="gh stack push --remote upstream",
+                         why="Publish fix/demo, fix/middle, and fix/top, local only in " + str(self.work))
+
+    def test_render_and_pointer_accept_a_three_branch_stack_push(self):
+        self.live_stack()
+        self.render()
+        self.assertIn("gh stack push --remote upstream", self.output.read_text())
+        self.cli("pointer", "push")
+        self.step["command"] = "gh stack push --remote origin"
+        self.render()
+        self.assertIn("push command differs", self.cli("pointer", "push", code=2).stderr)
+        self.step["why"] = "Publish fix/demo and fix/middle, local only in " + str(self.work)
+        self.assertIn("fix/top", self.render(code=2).stderr)
+        self.step["why"] += "; also fix/top"
+        self.render(md=False)
+
+    def test_stack_pointer_rechecks_each_branch(self):
+        self.live_stack()
+        self.render()
+        head = self.git("rev-parse", "HEAD")
+        base = self.step["live"]["base"]
+        for index, branch in enumerate(("fix/middle", "fix/top"), 1):
+            with self.subTest(branch=branch, change="local"):
+                self.git("branch", "-f", branch, base)
+                self.assertIn("local branch moved", self.cli("pointer", "push", code=2).stderr)
+                self.git("branch", "-f", branch, head)
+            with self.subTest(branch=branch, change="remote"):
+                self.git("push", "upstream", branch)
+                self.assertIn("remote branch moved", self.cli("pointer", "push", code=2).stderr)
+                self.step["live"]["branches"][index]["remote_sha"] = head
+                self.render()
+                self.cli("pointer", "push")
+                self.git("--git-dir", str(self.work / "remote.git"), "update-ref", "refs/heads/" + branch, base)
+                self.step["live"]["branches"][index]["remote_sha"] = base
+                self.render()
+
+    def test_stack_pointer_drops_push_only_when_all_branches_are_current(self):
+        self.live_stack()
+        head = self.git("rev-parse", "HEAD")
+        self.git("push", "upstream", "fix/demo")
+        self.step["live"]["branches"][0]["remote_sha"] = head
+        self.render()
+        self.cli("pointer", "push")
+        self.git("push", "upstream", "fix/middle", "fix/top")
+        for target in self.step["live"]["branches"]:
+            target["remote_sha"] = head
+        self.render()
+        self.assertIn("already at local SHA", self.cli("pointer", "push", code=2).stderr)
+
+    def test_render_and_pointer_accept_branchless_body_edits(self):
+        self.live_branch()
+        self.state["repo"] = "example/project"
+        self.step["live"] = dict(repo="example/project", prs=[41, 42, 43, 44], issues=[1750])
+        self.step["command"] = " &&\n".join("gh pr edit %d -R example/project -F %s" % (number, self.body)
+                                          for number in (41, 42, 43, 44))
+        self.step["command"] += " &&\ngh issue comment 1750 -R example/project -F " + str(self.body)
+        self.step["why"] = "Update #41, #42, #43, #44, and #1750."
+        fixture = dict(pulls=[dict(number=number, state="open", merged_at=None,
+                                  html_url="https://github.com/example/project/pull/" + str(number))
+                              for number in (41, 42, 43, 44)],
+                       issues=[dict(number=1750, state="open", title="Release",
+                                    html_url="https://github.com/example/project/issues/1750")])
+        (self.work / "pulls.json").write_text(json.dumps(fixture))
+        self.render()
+        self.assertIn("gh issue comment 1750", self.output.read_text())
+        self.cli("pointer", "push")
+        self.step["live"]["prs"] = [41, 42, 43]
+        self.assertIn("body command differs", self.render(code=2).stderr)
+        self.step["live"]["prs"] = [41, 42, 43, 44]
+        fixture["issues"] = []
+        (self.work / "pulls.json").write_text(json.dumps(fixture))
+        self.assertIn("no longer exists", self.cli("pointer", "push", code=2).stderr)
+        self.render(md=False)
 
     def test_render_refuses_open_commands_without_replacing_page(self):
         for md in (True, False):

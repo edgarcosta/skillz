@@ -6,7 +6,11 @@ branch, repo (owner/name), head (owner:branch), files (repository-relative paths
 remote_sha (last observed SHA, or null if absent), base (branch-base commit SHA),
 and optional pr (number). Optional checked_prs maps inspected, unrelated PR numbers
 to their head SHAs; a new head requires inspection again.
-Render pins the local branch SHA and exact step in <state stem>.render.json.
+For several branches, live.branches lists branch selector objects, inheriting
+shared fields from live. Include every stack branch for gh stack push --remote X.
+For body-only PR or issue edits without a branch, live.repo names the repository,
+and live.prs and live.issues list positive numbers. Each command needs -R or --repo.
+Render pins every local branch SHA and the exact step in <state stem>.render.json.
 Pointer rechecks the local/remote branch and open/merged PRs, including other
 branches touching the same files. Merged PRs before base are already incorporated.
 Other overlaps require inspection before a new PR; push-only steps skip file lists.
@@ -1408,7 +1412,14 @@ def check_targets(state, step):
             valued = {"-R", "--repo", "--hostname", "-H", "--head", "-F", "--body-file", "-t", "--title",
                       "-b", "--body", "-B", "--base", "-l", "--label", "-a", "--assignee", "-r", "--reviewer",
                       "--match-head-commit", "--interval", "-i", "--jq", "--json", "-q", "--template", "-T"}
-            options, args = command_options(words[1:], valued)
+            options, args = command_options(words[1:], valued | {"--remote"})
+            if args[:2] == ["stack", "push"]:
+                branches, _ = live_selectors(step)
+                missing = [live["branch"] for live in branches if not branch_reference(live["branch"])]
+                if missing:
+                    raise Usage("step %s why needs a matching link or local-only path for %s" %
+                                (step["id"], ", ".join(missing)))
+                continue
             if len(args) < 2 or args[0] != "pr":
                 continue
             repo = options.get("-R", options.get("--repo", state.get("repo")))
@@ -1450,6 +1461,42 @@ def live_selectors(step):
     live = step.get("live")
     if not isinstance(live, dict):
         raise Usage("step needs live selectors: " + step["id"])
+    if "branches" in live:
+        if not isinstance(live["branches"], list) or not live["branches"] or any(
+                not isinstance(target, dict) for target in live["branches"]):
+            raise Usage("live branches must be a nonempty list of branch selectors")
+        branches = [dict(live, **target) for target in live["branches"]]
+    else:
+        branches = [live] if "branch" in live or not ("prs" in live or "issues" in live) else []
+    for target in branches:
+        branch_selector(target)
+    items = []
+    for field, collection in (("prs", "pulls"), ("issues", "issues")):
+        numbers = live.get(field, [])
+        if not isinstance(numbers, list) or any(type(number) is not int or number < 1 for number in numbers):
+            raise Usage("live " + field + " must list positive numbers")
+        items.extend((live.get("repo"), collection, number) for number in numbers)
+    if items and not re.fullmatch(REPO, str(live.get("repo", ""))):
+        raise Usage("live selectors need owner/repo")
+    if not branches:
+        expected = set(items)
+        selected = set()
+        for words in command_parts(step["command"]):
+            if words[0] == "cd":
+                continue
+            options, args = command_options(words[1:], {"-R", "--repo", "-F", "--body-file"})
+            if (words[0] != "gh" or len(args) != 3 or args[0] not in ("pr", "issue") or
+                    args[1] not in ("edit", "comment") or not args[2].isdigit() or
+                    not (options.get("-F") or options.get("--body-file"))):
+                raise Usage("branchless live selectors require body-only PR or issue edits")
+            selected.add((options.get("-R", options.get("--repo")),
+                          "pulls" if args[0] == "pr" else "issues", int(args[2])))
+        if not expected or selected != expected:
+            raise Usage("body command differs from live PR or issue selectors")
+    return branches, items
+
+
+def branch_selector(live):
     for field in ("checkout", "remote", "branch", "repo", "head"):
         if not isinstance(live.get(field), str) or not live[field].strip():
             raise Usage("live selectors need " + field)
@@ -1483,11 +1530,17 @@ def render_record(state, output, md, content):
             continue
         entry = dict(digest=step_digest(step))
         if "live" in step:
-            live = live_selectors(step)
+            branches, _ = live_selectors(step)
             helper = helper or sibling_script("handback-state")
             try:
-                entry["local_sha"] = helper["sha"](helper["git"](live["checkout"], "rev-parse", "--verify",
-                                                                "refs/heads/" + live["branch"] + "^{commit}"))
+                local_shas = [
+                    helper["sha"](helper["git"](live["checkout"], "rev-parse", "--verify",
+                                               "refs/heads/" + live["branch"] + "^{commit}"))
+                    for live in branches]
+                if "branches" not in step["live"] and branches:
+                    entry["local_sha"] = local_shas[0]
+                else:
+                    entry["local_shas"] = local_shas
             except helper["CheckError"] as error:
                 raise Usage(str(error)) from error
         record["steps"][step["id"]] = entry
@@ -1516,7 +1569,7 @@ def pointer(state, path, sid):
     if step is None or step["kind"] != "command" or step["status"] != "open":
         raise Usage("pointer needs an open command step")
     check_commands(dict(state, steps=[step]))
-    live = live_selectors(step)
+    branches, items = live_selectors(step)
     record = checked_render(state, path)
     entry = record["steps"].get(sid, {})
     if entry.get("digest") != step_digest(step):
@@ -1527,41 +1580,60 @@ def pointer(state, path, sid):
             raise Usage("latest render needs a matching publication record")
     helper = sibling_script("handback-state")
     try:
-        branch = helper["branch_snapshot"](live["checkout"], live["remote"], live["branch"])
-        if branch["local"] != entry.get("local_sha"):
-            raise Usage("local branch moved; refresh this step before pointing to it")
-        if branch["remote"] != live["remote_sha"]:
-            raise Usage("remote branch moved; refresh the push and its lease")
-        lexer = shlex.shlex(step["command"], posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        words = list(lexer)
-        push = "git" in words and "push" in words
-        create = "gh" in words and "pr" in words and "create" in words
-        if push:
-            if branch["local"] == branch["remote"]:
-                raise Usage("remote branch already at local SHA; drop the push")
-            if live["remote"] not in words or live["branch"] not in words:
-                raise Usage("push command differs from live branch selectors")
-            if branch["remote"] is not None:
-                lease = "--force-with-lease=refs/heads/%s:%s" % (live["branch"], branch["remote"])
-                if lease not in words:
-                    raise Usage("push needs the current remote SHA in its explicit lease")
-        helper["git"](live["checkout"], "merge-base", "--is-ancestor", live["base"], branch["local"])
-        since = helper["git"](live["checkout"], "show", "-s", "--format=%cI", live["base"])
-        matches = helper["matching_prs"](live["repo"], live["files"] if create else (), live["head"], since)
-        for match in matches:
-            if match["same_branch"]:
-                if create or match["state"] == "merged":
-                    raise Usage("PR already %s: %s; refresh the step" % (match["state"], match["url"]))
-                if live.get("pr") != match["number"]:
-                    raise Usage("existing PR differs from live pr selector: " + match["url"])
-            elif create and live.get("checked_prs", {}).get(str(match["number"])) != match["head"]:
-                raise Usage("PR touches the same files: %s; check it before offering another PR" % match["url"])
-        if live.get("pr") and not any(match["number"] == live["pr"] for match in matches):
-            raise Usage("selected PR is no longer open for this branch")
+        local_shas = entry.get("local_shas", [entry.get("local_sha")])
+        current = [check_branch_pointer(helper, step, live, local_shas[index])
+                   for index, live in enumerate(branches)]
+        if stack_remotes(step) and all(current):
+            raise Usage("remote branches already at local SHA; drop the push")
+        for repo, collection, number in items:
+            if helper["github_item"](repo, collection, number) is None:
+                raise Usage("selected %s %d no longer exists" % ("PR" if collection == "pulls" else "issue", number))
     except helper["CheckError"] as error:
         raise Usage("cannot check live state: " + str(error)) from error
     print("Step %d: %s - %s" % (step["num"], step["title"], state.get("url") or record["output"]))
+
+
+def check_branch_pointer(helper, step, live, local_sha):
+    branch = helper["branch_snapshot"](live["checkout"], live["remote"], live["branch"])
+    if branch["local"] != local_sha:
+        raise Usage("local branch moved; refresh this step before pointing to it")
+    if branch["remote"] != live["remote_sha"]:
+        raise Usage("remote branch moved; refresh the push and its lease")
+    lexer = shlex.shlex(step["command"], posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    words = list(lexer)
+    push = "git" in words and "push" in words
+    stack = stack_remotes(step)
+    create = "gh" in words and "pr" in words and "create" in words
+    if push or stack:
+        if push and branch["local"] == branch["remote"]:
+            raise Usage("remote branch already at local SHA; drop the push")
+        if (stack and any(remote != live["remote"] for remote in stack) or
+                push and (live["remote"] not in words or live["branch"] not in words)):
+            raise Usage("push command differs from live branch selectors")
+        if push and branch["remote"] is not None:
+            lease = "--force-with-lease=refs/heads/%s:%s" % (live["branch"], branch["remote"])
+            if lease not in words:
+                raise Usage("push needs the current remote SHA in its explicit lease")
+    helper["git"](live["checkout"], "merge-base", "--is-ancestor", live["base"], branch["local"])
+    since = helper["git"](live["checkout"], "show", "-s", "--format=%cI", live["base"])
+    matches = helper["matching_prs"](live["repo"], live["files"] if create else (), live["head"], since)
+    for match in matches:
+        if match["same_branch"]:
+            if create or match["state"] == "merged":
+                raise Usage("PR already %s: %s; refresh the step" % (match["state"], match["url"]))
+            if live.get("pr") != match["number"]:
+                raise Usage("existing PR differs from live pr selector: " + match["url"])
+        elif create and live.get("checked_prs", {}).get(str(match["number"])) != match["head"]:
+            raise Usage("PR touches the same files: %s; check it before offering another PR" % match["url"])
+    if live.get("pr") and not any(match["number"] == live["pr"] for match in matches):
+        raise Usage("selected PR is no longer open for this branch")
+    return branch["local"] == branch["remote"]
+
+
+def stack_remotes(step):
+    return [command_options(part[3:], {"--remote"})[0].get("--remote")
+            for part in command_parts(step["command"]) if part[:3] == ["gh", "stack", "push"]]
 
 
 def main():

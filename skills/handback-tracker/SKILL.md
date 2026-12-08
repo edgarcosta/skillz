@@ -100,6 +100,11 @@ The JSON fields are:
 - A command that posts text (a PR body, comment, review, issue, or message) carries `previews`, a list of
   `{"title", "path"}` with absolute paths; the page renders each file above the command.
   The command posts straight from that file, so the preview is where the user reads the text.
+- Optional command `live` uses the selectors documented in `handback-page.py --help`.
+  For several branches, `live.branches` lists branch selector objects; each inherits shared fields from `live`.
+  Include every stack branch for `gh stack push --remote X`.
+  For body-only edits without a branch, set `live.repo` and lists of PR numbers in `live.prs` or issue numbers in `live.issues`.
+  Each body edit or comment uses `-R` or `--repo` and `-F` or `--body-file`.
 - Open decision: `recommendation`, with the alternative in one sentence;
   the renderer uses its prefix (`Panel majority:`, `Mine (no vote):`, or neither) to label the recommended option.
   It shows text beyond the option letter once below the options.
