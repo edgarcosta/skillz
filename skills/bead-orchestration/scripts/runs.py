@@ -313,6 +313,7 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
             'For choices a bounded trial within the authorized exploration can settle, '
             'record each direction as proposed trial work in its notes and summary, and stop. '
             'Make small calls with a conventional default and note them in the bead.\n'
+            'Give every bead you file the label proposed; it waits until the orchestrator or the user approves it.\n'
             'Finish with a summary of at most five lines: outcome, evidence, and pending work.\n'
             f'Summary file: {prefix}.summary\n'
             'Write that summary to the named scratch file as well as the final reply.\n' + extra
@@ -344,7 +345,7 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
         subprocess.run(['bd', 'update', bead, '--claim'], cwd=worktree, env=env,
                        stdout=log, stderr=log, check=True)
         process = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '_run', prefix],
-                         cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         cwd=worktree, env=dict(env, ORCH_BEAD=bead), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
         Path(prefix + '.pid').write_text(str(process.pid) + '\n')
         if recovery:
@@ -603,7 +604,7 @@ def cache_ready(root, directory, parent, ids, workers, runs):
             temporary.unlink(missing_ok=True)
 
 
-def ready_work(root, directory, parent=None, deadline=120):
+def store_reader(root, deadline):
     end = time.monotonic() + deadline
     env = dict(os.environ, BEADS_DOLT_AUTO_START='false')
 
@@ -632,11 +633,16 @@ def ready_work(root, directory, parent=None, deadline=120):
             time.sleep(delay)
 
     # bd's read-only flag does not suppress its version-bump migration.
-    # These two commands skip store initialization; refuse an upgrade before ready opens it.
+    # These two commands skip store initialization; refuse an upgrade before a read opens it.
     beads_dir = Path(bd('where')['path'])
     version = bd('version')['version']
     if (beads_dir / '.local_version').read_text().strip() != version:
-        raise ValueError('bd version differs from the initialized store; ready will not migrate it')
+        raise ValueError('bd version differs from the initialized store; runs.py will not migrate it')
+    return bd
+
+
+def ready_work(root, directory, parent=None, deadline=120):
+    bd = store_reader(root, deadline)
     workers = running_workers(directory)
     runs = ready_runs(directory, workers)
     active = set(workers) | {re.sub(r'-r[0-9]+$', '', worker) for worker in workers}
@@ -644,7 +650,7 @@ def ready_work(root, directory, parent=None, deadline=120):
     ids = [bead['id'] for bead in ready
            if bead.get('status') == 'open'
            and bead.get('issue_type') in ('task', 'bug', 'feature', 'chore')
-           and not {'owner-action', 'parked', 'orch-state'}.intersection(bead.get('labels') or [])
+           and not {'owner-action', 'parked', 'orch-state', 'proposed'}.intersection(bead.get('labels') or [])
            and bead['id'] not in active]
     queue = {bead['id'] for bead in ready}
     counted = {re.sub(r'-r[0-9]+$', '', stem) for stem, evidence in workers.items()
@@ -656,6 +662,48 @@ def ready_work(root, directory, parent=None, deadline=120):
 
 def marker(session):
     return Path.home() / '.cache/bead-orchestration' / (session + '.json')
+
+
+COMPACT_SECONDS = 15
+GOAL_NOTE_LINES = 15
+BD_READ_ERRORS = (ValueError, KeyError, IndexError, OSError, subprocess.SubprocessError)
+
+
+def compact_hook():
+    event = json.load(sys.stdin)
+    session = event.get('session_id', '')
+    if isinstance(session, str) and re.fullmatch(r'[A-Za-z0-9_-]+', session) and marker(session).exists():
+        config = json.loads(marker(session).read_text())
+        goal = config['goal']
+        try:
+            bead = store_reader(Path(config['root']), COMPACT_SECONDS)('show', goal)[0]
+        except BD_READ_ERRORS as error:
+            print(f'runs: goal {goal} could not be read: ' + ' '.join(str(error).splitlines()))
+        else:
+            notes = (bead.get('notes') or '').splitlines()
+            shown = notes[-GOAL_NOTE_LINES:]
+            print(f"Goal {goal}: {bead.get('title', '')}")
+            print(f'Goal notes, last {len(shown)} of {len(notes)} lines:' if len(shown) < len(notes)
+                  else 'Goal notes:')
+            print('\n'.join(shown) or 'none')
+        names = sorted(running_workers(Path(config['run_dir'])))
+        print('Running workers: ' + (', '.join(names) or 'none'))
+        return 0
+    # runs.py dispatch sets ORCH_BEAD for the worker it launches.
+    bead_id = os.environ.get('ORCH_BEAD', '')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', bead_id):
+        return 0
+    try:
+        bead = store_reader(Path.cwd(), COMPACT_SECONDS)('show', bead_id)[0]
+    except BD_READ_ERRORS as error:
+        print(f'runs: your bead {bead_id} could not be read: ' + ' '.join(str(error).splitlines()))
+        return 0
+    notes = (bead.get('notes') or '').splitlines()
+    dated = [n for n, line in enumerate(notes) if re.match(r'\s*[0-9]{4}-[0-9]{2}-[0-9]{2}', line)]
+    print(f"Your bead {bead_id}: {bead.get('title', '')}")
+    print('Latest dated note:')
+    print('\n'.join(notes[dated[-1] if dated else 0:]) or 'none')
+    return 0
 
 
 def hook_diagnostic(mode, line):
@@ -709,9 +757,6 @@ def orchestration_hook(mode):
         action = 'refresh the queue with runs.py ready, dispatch what it lists' if stale else 'dispatch them'
         print(json.dumps({'decision': 'block', 'reason':
               'Idle ready beads: ' + ', '.join(ids) + stale + f'; {action} in the background, then end the turn.'}))
-    elif mode == 'compact':
-        print(f'Running workers: {workers}\nDispatchable ready beads: {len(ids)} (first 15)' + stale)
-        print('\n'.join(ids[:15]))
     return 0
 
 
@@ -765,7 +810,8 @@ def main():
     triage.add_argument('--by', required=True, type=identifier, help='running bead doing the triage')
     sub.add_parser('stop', help='Claude Code Stop hook; cache ready for 60s or until runs change; '
                               '15s refresh budget, use cached list on timeout')
-    sub.add_parser('compact', help='Claude Code compact hook; share Stop cache and refresh budget')
+    sub.add_parser('compact', help='Claude Code compact hook: a marked session gets its goal notes and '
+                                    'running workers, a dispatched worker (ORCH_BEAD) its own bead; 15s bd budget')
     internal = sub.add_parser('_run')
     internal.add_argument('prefix')
     args = parser.parse_args()
@@ -796,13 +842,18 @@ def main():
             path.write_text(json.dumps({'root': str(Path.cwd()), 'run_dir': str(directory),
                                         'goal': args.goal}) + '\n')
             return 0
-        if args.action in ('stop', 'compact'):
-            return orchestration_hook(args.action)
+        if args.action == 'stop':
+            return orchestration_hook('stop')
+        if args.action == 'compact':
+            return compact_hook()
         return worker(args.prefix)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         detail = ' '.join(str(error).splitlines())
-        if args.action in ('stop', 'compact'):
-            hook_diagnostic(args.action, 'runs: queue could not be read: ' + detail)
+        if args.action == 'stop':
+            hook_diagnostic('stop', 'runs: queue could not be read: ' + detail)
+            return 0
+        if args.action == 'compact':
+            print('runs: compaction status could not be read: ' + detail)
             return 0
         print('runs: ' + detail, file=sys.stderr)
         return 2

@@ -70,11 +70,10 @@ and read its children. These records suffice without conversation history.
 
 ## 2. Dispatch ready children
 
-Before dispatch, check every work child has a done-condition and exactly one tier
-label, `tier:cheap`, `tier:mid` or `tier:top`, whose reason opens its description.
+Before dispatch, check every work child has a done-condition and exactly one tier label, `tier:cheap`, `tier:mid` or `tier:top`, whose reason opens its description.
 When the reason contradicts section 1's tier rule, correct the label and note why.
-For every dependency edge, record on the child what it consumes: prerequisite files,
-an interface, build pieces, or a ruling. Remove edges justified only by plan order.
+For every dependency edge, record on the child what it consumes: prerequisite files, an interface, build pieces, or a ruling.
+Remove edges justified only by plan order.
 Orchestrator state goes in the parent bead's notes, never a new bead.
 Label owner actions `owner-action`, work the user parked `parked`, and any existing orchestrator-state bead `orch-state`.
 With `ORCH_RUN_DIR` set, start orchestration by running `python3 -B scripts/runs.py mark <harness-session-id> <goal>` from the bd repo, using this skill's absolute script path.
@@ -82,23 +81,20 @@ It records the goal, repo, and run directory in `~/.cache/bead-orchestration/<ha
 Run `python3 -B scripts/runs.py ready --parent <goal>` from the bd repo, using the same absolute script path and `ORCH_RUN_DIR`, as that goal's dispatch queue.
 Refresh that queue when a ready list arrives and after each completion.
 Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through acceptance and review.
-After a worker finishes and before ending a turn, dispatch every bead it lists in the background.
+After a worker finishes, dispatch the goal's planned beads in priority order, in the background; beads that workers file wait under the label `proposed`.
 For `ready`, exit 0 means idle (no work to dispatch), exit 1 means dispatch the listed work, and exit 2 means report an error; `ready` reads without starting a server or migrating a store.
 It excludes non-work types, the labels above, and live workers recorded in `ORCH_RUN_DIR`.
 Dispatch authorized builds even when their handbacks are held for release.
-Read [local.md](local.md), or section 7 when it does not exist; dispatch what the
-binding returns for the child's tier. Stop and report failed dispatches or exhausted
-picks; never route around them.
+Read [local.md](local.md), or section 7 when it does not exist; dispatch what the binding returns for the child's tier.
+Stop and report failed dispatches or exhausted picks; never route around them.
 
-Give each ready child its own named branch and isolated worktree nested under the goal
-worktree. Stack it on its prerequisites' audited heads, or the goal branch when it has none;
-include every prerequisite when there are several. Record the branch, worktree, starting
-revision, and prerequisite heads in the bead and brief. Dispatch starting-revision merges
-and integration of audited heads into the goal branch before section 5 to one-shot
-`tier:mid` workers; send ambiguous conflicts to section 4.
-Filed work within the authorized goal counts as requested work. Dispatch ready work
-children concurrently within worker capacity, in the goal's priority order, before optional
-dispatcher improvements. Release priority orders handbacks, not independent lane starts.
+Give each ready child its own named branch and isolated worktree nested under the goal worktree.
+Stack it on its prerequisites' audited heads, or the goal branch when it has none; include every prerequisite when there are several.
+Record the branch, worktree, starting revision, and prerequisite heads in the bead and brief.
+Dispatch starting-revision merges and integration of audited heads into the goal branch before section 5 to one-shot `tier:mid` workers; send ambiguous conflicts to section 4.
+List `proposed` beads in the goal notes, and dispatch one only after removing its label with your own or the user's approval.
+Dispatch ready work children concurrently within worker capacity, in the goal's priority order, before optional dispatcher improvements.
+Release priority orders handbacks, not independent lane starts.
 Work the user deferred stays deferred until the user reopens it.
 When workers share an embedded beads store, each worker makes one issue per bd call.
 For sustained concurrency, [trial upstream server mode](https://github.com/gastownhall/beads/blob/v1.0.4/docs/DOLT.md#migrating-between-backends).
