@@ -5,6 +5,22 @@ description: Use when a handback goes on a tracker (page or Markdown form) under
 
 # Handback tracker
 
+## Roles and reply order
+
+These roles apply when the user names an orchestrator or a dispatch brief explicitly assigns a coordinator or a remote contact.
+Without such a named role, start no coordinator: wherever a step below names the coordinator, the tracker owner does that step itself, reading tracker state and responses directly and dispatching the pre-handback pass to a mechanical-lane worker.
+The tracker owner is the session responsible for the user conversation, publication, and decisions within its granted authority.
+Before any tool call on a new message, including bead, tracker, or transcript recovery reads after compaction or resumption, reply from remembered facts and state uncertainty.
+A coordinator is a subagent explicitly briefed for one bounded batch that dispatches workers, collects their reports, and reports to the tracker owner.
+After replying, the owner routes checks, rendering, state updates, and response reads through that coordinator and reads only its report.
+Use the existing session batch for a lone check; start a coordinator for a short readback batch if none exists.
+The owner never reads tracker state, responses, or worker summaries directly.
+A coordinator stays running until its own workers finish or are confirmed stopped.
+Workers do their assigned work and return without delegating; an ordinary headless brief remains a worker assignment when it reads this skill.
+Only the owner launches its coordinator; recovery of a lost coordinator follows bead-orchestration's bounded recovery procedure before replacement assignments.
+A named remote contact's brief names the originating orchestrator as its reply and report recipient and limits its scope and authority to explicit grants.
+Reading this skill grants no user-facing or publication authority.
+
 A handback is something the user must do because the session cannot: a command on their machine,
 an action behind their credentials, or a decision. This skill covers both tracker forms: a
 page and a Markdown file.
@@ -29,9 +45,9 @@ Before preparing approval or merge steps, identify the pull request this session
 A request naming no pull request targets this session's single reviewed pull request awaiting CI; if there is more than one or none, ask which one.
 A number in pasted text is context; a pull request another session owns or reviews gets no step here unless the user explicitly reassigns it.
 
-Dispatch a mechanical-lane worker to check the draft before handing over commands or decisions,
-in chat or either tracker form. The worker runs this pass; the orchestrator reads its report.
-The tracker owner still reads responses at the start of each user turn; see [Publish and read back](#publish-and-read-back), step 4.
+Have the coordinator dispatch a mechanical-lane worker to check the draft before handing over commands or decisions,
+in chat or either tracker form. The worker runs this pass and reports to the coordinator; the tracker owner reads the coordinator report.
+After your reply to the user, assign response reads through the coordinator to a worker; see [Publish and read back](#publish-and-read-back), step 4.
 
 1. Run `python3 -B scripts/handback-state` for every branch, PR, and issue the handback touches.
    Use `--checkout` when a step depends on a checkout's freshness. Check other live state
@@ -224,9 +240,9 @@ When the diagnostic names a reply, leave the reply unchanged and show the user t
 
 ## Publish and read back
 
-The session owning the tracker renders, publishes, and reads its responses at the start of each user turn and on resumption.
+The session owning the tracker publishes it and assigns rendering and response reads through the coordinator after its reply to the user, including on resumption.
 This applies to both forms; reading `tee` logs may go to a worker.
-A chat message starts the readback even when it concerns something else; there is no background reader.
+After the reply, each new chat message triggers one assigned readback, even when it concerns something else; do not poll.
 
 1. When the repo has `.beads/`, read the bead with `bd show BEAD`.
    Reuse its recorded tracker and state file. With the Artifact tool, read an existing
@@ -265,8 +281,8 @@ A chat message starts the readback even when it concerns something else; there i
    With no goal, give `Handback: URL; state: ABSOLUTE_PATH` for a task or
    `Decision review: URL; state: ABSOLUTE_PATH` for a review in chat.
    Hand the user the page link and the one next action.
-4. At the start of every user turn that will message the user, make the three response lists below your first tool calls, before other work or a reply.
-   Act on new picks, ticks, and notes first.
+4. After your reply to the user, have the coordinator assign the three response lists below to a worker before other work.
+   Read the coordinator report and act on new picks, ticks, and notes first.
    Read once per user turn and immediately before each render; **never watch or poll the page.**
    Use ArtifactData action `list` (older harnesses: Artifact action `read_db` with `db_op: "list"`).
    Use a fresh `DBDIR` for each readback.
@@ -363,5 +379,5 @@ In place of step 3, record the absolute Markdown and state paths when first writ
 `Handback: ABSOLUTE_MD_PATH; state: ABSOLUTE_STATE_PATH` in current-state notes, using step 3's replacement recipe.
 For a review, use `Decision review:` and preserve the task's `Handback:` pointer.
 With no goal, give both absolute paths in chat under the task or review label above.
-Link the Markdown file by its absolute path. Chat replaces the three lists in step 4: at the start of each user turn, read the latest chat responses
-and tracker state. The user replies with the step number and, for a decision, their choice, note, or question. Read command logs, update state and render again at every state change.
+Link the Markdown file by its absolute path. Chat replaces the three lists in step 4: after your reply to the user, have the coordinator assign the latest chat responses
+and tracker state to a worker. The user replies with the step number and, for a decision, their choice, note, or question. Read command logs, update state and render again at every state change.

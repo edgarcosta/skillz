@@ -7,16 +7,35 @@ description: >-
 
 # Bead orchestration
 
+## Roles and reply order
+
+These roles apply when the user names an orchestrator or a dispatch brief explicitly assigns a coordinator or a remote contact.
+An ordinary implementation or review brief assigns a worker; reading this skill or proposed rules does not promote it to another role.
+The orchestrator owns the user conversation, decisions, coordinator briefs, publication, and juries within the authority granted to that session.
+Before any tool call on a new message, including a recovery read after compaction or resumption, answer from remembered facts and state uncertainty.
+After that reply, route checks, updates, and recovery reads through a coordinator; read its report rather than worker reports.
+A coordinator is a subagent explicitly assigned one bounded batch in its brief.
+Orchestrators and explicitly named remote contacts launch their own session's coordinator; only orchestrators launch contacts for other sessions.
+Only coordinators launch workers and independent reviewers.
+Jury seats are an exception: the orchestrator launches them under the jury skill.
+A worker performs its assigned work and returns to its coordinator without delegating; running remotely preserves that role.
+Each batch belongs to one session and has one coordinator; use the current batch for a lone check or start a short readback batch.
+The coordinator collects worker reports and returns one evidence report to the orchestrator that briefed it.
+A named remote contact coordinates a separate session only within its brief and launches that session's coordinator for its workers.
+Its brief names the originating orchestrator as its reply and report recipient and limits decisions, publication, juries, and further remote contacts to explicit grants.
+The remote contact does not inherit authority to speak to the user or publish in the user's name.
+The front session backgrounds dispatches and waits, then ends its turn; its coordinator remains running until its own workers and reviewers finish or are confirmed stopped.
+A coordinator cannot launch another coordinator; the originating orchestrator assigns any replacement.
+
 Keep one conversation with the user.
 Beads hold the plan and context.
 Permit only enumerated orchestration control entry points with exact argument and path grammars; delegate implementation, tracker edits and renders, and live checks.
 When [local.md](local.md) exists, read its session-role binding before the first dispatch.
 For Claude Code, this session's ID is `${CLAUDE_SESSION_ID}`; register that rendered value.
-When this conversation owns a tracker, start each user turn with [handback-tracker's Publish and read back](../handback-tracker/SKILL.md#publish-and-read-back), step 4.
-Then read `bd list --label orch:active --limit 0`.
-Dispatch live branch, PR, and issue checks to a mechanical-lane worker using handback-tracker's `scripts/handback-state`; the orchestrator reads its report.
-Before any handback, dispatch that skill's complete pre-handback pass.
-Act on changes first.
+When this conversation owns a tracker, after your reply to the user, assign [handback-tracker's Publish and read back](../handback-tracker/SKILL.md#publish-and-read-back), step 4, through the coordinator to a worker.
+Have the coordinator assign the `bd list --label orch:active --limit 0` read and live branch, PR, and issue checks to a mechanical-lane worker using handback-tracker's `scripts/handback-state`.
+Read the coordinator's report and act on new picks, ticks, and notes before other work.
+Before any handback, have the coordinator assign that skill's complete pre-handback pass.
 Keep each chat message to at most five lines; put longer material on the tracker or a linked page.
 Launch every dispatch from the main checkout with absolute paths; never change into a worktree.
 Every brief names a summary file of at most six lines in the main checkout's excluded scratch directory.
@@ -29,20 +48,27 @@ Put evidence for every done-condition clause in the named report or summary file
 
 ## 1. Write or resume the tree
 
-The orchestrator is the user's session: it keeps context for decisions, never implements.
-Workers are one-shot: one child bead, one dispatch, then end. Use no long-lived or
-coordinating agents, daemon, automatic retry, scaling, or reconciliation.
+The coordinator records task, branch, worktree, returned head, worker identity, process identity, and run state in beads and `ORCH_RUN_DIR` at each assignment's start and finish.
+It waits for its own workers, collects every worker and reviewer report, and arranges independent acceptance and cross-family review.
+Its final report names each task, branch, returned head, evidence, unresolved question, unfinished assignment, and surviving run.
+An unavailable outside dependency such as CI is recorded as pending; the coordinator completes its own workers before returning that dependency.
+When interrupted, the coordinator's durable records must permit recovery after its process is lost.
+Before replacing a lost coordinator, the orchestrator replies first if a new user message is pending, then briefs a replacement coordinator with the recovery procedure.
+The replacement assigns a recovery worker to inspect durable records and process identities before any replacement of unfinished assignments.
+Preserve completed results, retain and reattach live assignments, and launch only unstarted assignments or assignments whose processes are confirmed stopped.
+Hold assignments with unknown process state for the originating orchestrator's decision; unknown state never authorizes a duplicate launch.
+These checks are bounded recovery, with no daemon, automatic retry, scaling, or ongoing reconciliation service.
 
 Make the goal a parent bead. For large projects, use this provisional split:
 the front agent talking to the user writes the bead with the user's words verbatim,
-the acceptance condition, and the absolute session transcript path. It dispatches a one-shot expander.
+the acceptance condition, and the absolute session transcript path. It asks the coordinator to dispatch a one-shot expander.
 The expander reads the transcript from the end backward, user and assistant text only, skipping tool output,
 until it has the context the bead needs. It also reads the named files.
 The expander writes the brief and any child beads, records its summary, and exits.
-The front agent dispatches executors, acceptance checks, and cross-family reviews;
-it convenes juries and asks the user. Have an independent worker check the brief against the
+The coordinator dispatches executors, acceptance checks, and cross-family reviews;
+the front agent convenes juries and asks the user. Have an independent worker check the brief against the
 bead before executor dispatch; the executor also checks that match before starting.
-This delegates brief writing; expanders and executors remain one-shot and do not re-delegate.
+Expanders and executors remain one-shot under the role rules in the coordinator brief.
 
 For smaller settled tasks, write the tree as orchestrator; exploration goes to a short-lived
 worker at the tier it demands. Each small child needs a done-condition a third party can check (a command
@@ -65,10 +91,10 @@ The goal bead's description, or its expander brief, records the authorized goal,
 Specs too long for a bead field go in an excluded working directory. The child's
 description names the file and part; keep its done-condition, tier, and notes in the bead.
 At every state change, update the parent's notes: done, in flight, next.
-To resume, read `bd show <goal>`, list `bd list --parent <goal> --all --limit 0`,
-and read its children. These records suffice without conversation history.
+After the orchestrator's reply, have the coordinator assign `bd show <goal>`, `bd list --parent <goal> --all --limit 0`, and child-record reads to a recovery worker. These records suffice without
+conversation history.
 
-## 2. Dispatch ready children
+## 2. The coordinator dispatches ready children
 
 Before dispatch, check every work child has a done-condition and exactly one tier
 label, `tier:cheap`, `tier:mid` or `tier:top`, whose reason opens its description.
@@ -117,7 +143,7 @@ It starts one background worker and returns at once; prior attempts stay intact.
 Exit 0 means launched, not completed; exit 2 means invalid input or launch failure; other picker failures, including exit 3 for no admissible pick, are returned unchanged.
 Run `scripts/result.sh <bead>...` for each run's exit code and a summary of at most five lines.
 Its status uses each bead's latest attempt: 0 when all succeeded, 1 for failure or interruption, or 2 for running or missing runs.
-End the orchestrator turn after dispatch; read the result when the worker returns.
+The front session ends its turn after coordinator dispatch; the coordinator collects the worker results.
 
 For a declared bounded edit or readback, opt in with `--small-round --small-round-kind edit`
 or `--small-round --small-round-kind readback` on `dispatch.sh`.
@@ -155,14 +181,14 @@ Point workers at skill files they can read. For a harness-bundled skill they can
 copy the needed contract into the worker's scratch directory and name that absolute path in the bead.
 Keep bundled harness text out of the committed skill.
 
-## 3. Check and review each return
+## 3. The coordinator checks and reviews each return
 
 A worker return ending on a `DECISION` line goes to section 4 alone, not a failed done-condition check or a review round.
 A return recording proposed trial work goes to section 1 before acceptance checks or review.
 Create bounded trial children and make unfinished work depend on them.
 Set the unfinished child back to `open` with `bd update <child> --status open`; resume it with a fresh worker after those prerequisites close.
 Before resuming, replace the unfinished child's notes with its current state and each closed trial's resulting decision and evidence location, carrying over the rulings, branch, worktree, starting revision, prerequisite heads, dependency inputs, and small-call decisions the notes hold.
-For completed work, the orchestrator dispatches an independent check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
+For completed work, the coordinator dispatches an independent check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
 A reviewer who independently verifies acceptance supplies this check.
 A failed check gets one fresh fix worker at the child's tier, then an independent recheck.
 As soon as each child returns, run `review-loop` on its own diff from the recorded starting revision to its returned head.
@@ -186,17 +212,17 @@ Then the orchestrator runs the `jury` skill itself. Decision beads need neither 
 nor a work done-condition.
 This is a standing grant to apply the jury result. Follow `jury` for authority, provisional rulings,
 recording, review labels and closure; its local binding owns the record recipes.
-Append the recorded ruling to every affected child's notes, and dispatch ready work as fresh one-shot workers.
+Append the recorded ruling to every affected child's notes, and have the coordinator dispatch ready work as fresh one-shot workers.
 A decision the user makes without a jury run receives the binding's direct-user marker;
 a ruling in chat on a recorded jury card is a human ruling, recorded as in section 6.
 
 ## 5. Review the whole branch and hand back
 
 When every child is closed, write the PR body for the whole branch, under the repo's
-PR rules, then run one final multi-model review on the branch before the PR: run
+PR rules, then run one final multi-model review on the branch before the PR: have the coordinator run
 `review-loop` on the integrated goal branch, which reads the change's scope from
 that body. Its first round is the `audit-changes` pass; it ends there when nothing needs fixing.
-The orchestrator still never implements: dispatch each fix the loop calls for as a
+The orchestrator still never implements: have the coordinator dispatch each fix the loop calls for as a
 one-shot worker picked for `tier:mid`; triage stays with the loop's judge. The loop owns
 its bounded follow-up reviews.
 Record any jury at the loop's cap through section 4, with dependencies for affected work.
