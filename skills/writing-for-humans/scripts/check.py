@@ -33,8 +33,8 @@ IDIOM = ["circle back", "low-hanging fruit", "on the same page", "moving forward
 # house rule: no words that read as LLM-generated boilerplate (check: llm-tell)
 LLM_TELL = ["delve", "leverage", "robust", "seamlessly", "seamless", "comprehensive", "streamline", "crucial", "pivotal", "landscape", "tapestry", "testament", "underscore", "it's important to note", "it is important to note", "in today's", "ever-evolving", "game-changer", "navigate the", "unlock"]
 CATEGORIES = [("hedge", HEDGE), ("filler", FILLER), ("idiom", IDIOM), ("llm-tell", LLM_TELL)]
-PREAMBLE = ["this pr", "this pull request", "this change", "this commit", "this patch", "this issue", "i wanted to", "just a", "opening this", "in this pr", "here is", "here's", "sure", "great question"]
-CLOSER = ["let me know", "hope this helps", "feel free", "happy to", "thanks for reading", "don't hesitate", "any questions"]
+PREAMBLE = ["this pr", "this pull request", "this change", "this commit", "this patch", "this issue", "i wanted to", "just a", "opening this", "in this pr", "here is", "here's", "sure", "great question", "thank", "welcome"]
+CLOSER = ["let me know", "hope this helps", "feel free", "happy to", "thank", "don't hesitate", "any questions"]
 TRAILERS = ["Generated with", "Co-Authored-By", "Claude-Session", "claude.ai/code/session"]
 FENCE_RE, INLINE_CODE_RE = re.compile(r"^\s*```"), re.compile(r"`[^`\n]+`")
 SENT_END_RE = re.compile(r"[.!?](?=\s|$)|:(?=\n|$)|\n(?=\s*(?:[|#>]|[-*+] |\d+\. |\n|$))")
@@ -92,7 +92,7 @@ def check_long_sentence(lines, max_words):
         flag(found, start, len(text))
     return found
 
-# house rule: no throat-clearing preamble before the point (check: preamble)
+# house rule: no throat-clearing, thanks, or welcome before the point (check: preamble)
 def check_preamble(lines):
     for i, line in enumerate(lines):
         s = line.strip()
@@ -103,7 +103,7 @@ def check_preamble(lines):
         return [(i + 1, "preamble", "starts with '%s'" % hit)] if hit else []
     return []
 
-# house rule: no sign-off closer tacked onto the end (check: closer)
+# house rule: no sign-off or thanks tacked onto the end (check: closer)
 def check_closer(lines):
     for i in range(len(lines) - 1, -1, -1):
         s = lines[i].strip()

@@ -21,8 +21,12 @@ New Markdown files and message drafts, including standard input, are checked in 
 
 Start with the conclusion: what changed, what is broken, or what you want. Write it as a full sentence. If you can set the title, the point goes there and the first line of the body gives the strongest fact behind it; with a fixed or generic title, the point goes in the opening sentence.
 
-Exception: a CONTRIBUTING guide or a README's contributing section gets a welcoming opening, even when the body is strict.
+Thank or welcome the reader in only two kinds of text.
+A CONTRIBUTING guide or a README's contributing section, written for outside contributors, gets a welcoming opening even when the body is strict.
 Acknowledge the contributor's effort first, keep strictness in the rule sections, and avoid bossy openers ("Read this before opening a PR", "You must ...").
+A reply to a really careful review of your pull request opens by thanking the reviewer; a reply to any other review opens with its answer.
+Everything else opens on its point and ends on its ask or last fact, with no line thanking, welcoming, or praising the reader.
+That includes reviews, PR bodies, commit messages, runbooks, and READMEs: such a line is filler there, and in the user's name it reads as absurd.
 A runbook, a procedure, or a README opens with what it is for.
 
 | kind | setup | point |
@@ -61,9 +65,12 @@ Steps to reproduce, migrate, or deploy: numbered, one action each. Use bullets f
 
 ## 6. When someone else wrote the work, open with what is right and what is wrong together
 
-This rule applies only when a person other than you wrote the thing you are commenting on. The first line names a strength the work shows and the main problem, in one sentence or two adjacent ones. Neither part is required: with no real strength, one clause thanking them for the work is enough; with no problem, say so. Do not invent either.
+This rule applies only when a person other than you wrote the thing you are commenting on.
+The first line names a strength the work shows and the main problem, in one sentence or two adjacent ones.
+Neither part is required: with no real strength, open with the problem; with no problem, say so.
+Do not invent either.
 
-Better: "Thanks, the retry loop is the right fix. One thing: this drops the error when n == 0."
+Better: "The retry loop is the right fix. One thing: this drops the error when n == 0."
 
 ## 7. End on the one action you want, if there is one
 
