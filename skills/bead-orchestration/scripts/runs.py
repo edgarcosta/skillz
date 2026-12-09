@@ -290,14 +290,18 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
             f'Work in {worktree} on branch {branch}.\n'
             f'Starting commit: {start}\n'
             'Write the files this bead names and its notes; change nothing else.\n'
-            'Do only this child. Append evidence for every done-condition clause to its notes.\n'
-            'Start every appended bead note with its date from date -u.\n'
+            'Do only this child. Put evidence for every done-condition clause in the named report or summary file.\n'
+            f'Replace its notes through bead-notes {bead} --notes TEXT with one short current state: '
+            'Done: ...; in flight: ...; next: ...; evidence: <file>.\n'
+            'Start that state with its date from date -u.\n'
+            'Carry over the rulings, branch, worktree, starting revision, prerequisite heads, '
+            'dependency inputs, and small-call decisions the current notes hold.\n'
             'For trial children within an authorized exploration goal: '
             'Read the trial cost limit, stopping criterion, and separate output from the bead or brief; '
             'if any is missing, record what is pending and stop. '
             'Keep methods with demonstrated useful cases, recording supported examples and failures '
             'even when they cannot finish the whole goal. '
-            'In its existing notes, record a dated entry with the question, method, inputs, code version, '
+            'In its report, record a dated entry with the question, method, inputs, code version, '
             'result, evidence location, and resulting decision.\n'
             'Use writing-for-humans for prose. '
             f'{commit_instruction} Leave the bead in_progress for review.\n'
@@ -567,21 +571,30 @@ def ready_cache(root, directory, parent):
     path = ready_cache_path(root, directory, parent)
     try:
         cached = json.loads(path.read_text())
-        if cached['root'] == str(root) and cached['parent'] == parent:
-            age = max(0, int(time.time() - cached['time']))
-            return f"; last successful ready: {len(cached['ids'])} beads, {age}s old (informational)"
+        if (cached['root'] == str(root) and cached['parent'] == parent
+                and isinstance(cached['ids'], list)
+                and all(isinstance(bead, str) for bead in cached['ids'])
+                and math.isfinite(cached['time'])):
+            return cached
     except (ValueError, KeyError, TypeError, OSError, OverflowError):
         pass
-    return ''
+    return None
 
 
-def cache_ready(root, directory, parent, ids):
+def ready_runs(directory, workers):
+    files = sorted(path.name for pattern in ('*.log', '*.pid', '*.exit')
+                   for path in directory.glob(pattern))
+    return dict(files=files, workers={stem: sorted(evidence) for stem, evidence in workers.items()})
+
+
+def cache_ready(root, directory, parent, ids, workers, runs):
     temporary = None
     try:
         directory.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.ready-cache-', delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(dict(root=str(root), parent=parent, ids=ids, time=time.time()), stream)
+            json.dump(dict(root=str(root), parent=parent, ids=ids, workers=workers,
+                           runs=runs, time=time.time()), stream)
         temporary.replace(ready_cache_path(root, directory, parent))
     except OSError:
         pass
@@ -625,6 +638,7 @@ def ready_work(root, directory, parent=None, deadline=120):
     if (beads_dir / '.local_version').read_text().strip() != version:
         raise ValueError('bd version differs from the initialized store; ready will not migrate it')
     workers = running_workers(directory)
+    runs = ready_runs(directory, workers)
     active = set(workers) | {re.sub(r'-r[0-9]+$', '', worker) for worker in workers}
     ready = bd('ready', '--limit', '0', *(['--parent', parent] if parent else []))
     ids = [bead['id'] for bead in ready
@@ -632,11 +646,11 @@ def ready_work(root, directory, parent=None, deadline=120):
            and bead.get('issue_type') in ('task', 'bug', 'feature', 'chore')
            and not {'owner-action', 'parked', 'orch-state'}.intersection(bead.get('labels') or [])
            and bead['id'] not in active]
-    cache_ready(root, directory, parent, ids)
     queue = {bead['id'] for bead in ready}
     counted = {re.sub(r'-r[0-9]+$', '', stem) for stem, evidence in workers.items()
                if stem in queue or re.sub(r'-r[0-9]+$', '', stem) in queue
                or any(not item.startswith('process:') for item in evidence)}
+    cache_ready(root, directory, parent, ids, len(counted), runs)
     return ids, len(counted)
 
 
@@ -660,19 +674,43 @@ def orchestration_hook(mode):
         return 0
     config = json.loads(path.read_text())
     root, directory, goal = Path(config['root']), Path(config['run_dir']), config['goal']
+    cached = ready_cache(root, directory, goal)
+    stale = ''
     try:
         if mode == 'stop' and held(root, directory, goal):
             return 0
-        ids, workers = ready_work(root, directory, goal, deadline=15)
+        live = running_workers(directory)
+        runs = ready_runs(directory, live)
+        # A minute bounds missed external bead edits while avoiding a store read at every turn end.
+        if cached and time.time() - cached['time'] < 60 and cached.get('runs') == runs:
+            ids, workers = cached['ids'], cached['workers']
+            stale = f"; cached ready list, {max(0, int(time.time() - cached['time']))}s old"
+        else:
+            try:
+                ids, workers = ready_work(root, directory, goal, deadline=15)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                if not cached:
+                    raise
+                live = running_workers(directory)
+                active = set(live) | {re.sub(r'-r[0-9]+$', '', stem) for stem in live}
+                ids = [bead for bead in cached['ids'] if bead not in active]
+                workers = len({re.sub(r'-r[0-9]+$', '', stem) for stem in live})
+                age = max(0, int(time.time() - cached['time']))
+                stale = f'; cached ready list, {age}s old'
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         detail = ' '.join(str(error).splitlines())
-        hook_diagnostic(mode, 'runs: queue could not be read: ' + detail + ready_cache(root, directory, goal))
+        saved = ''
+        if cached:
+            age = max(0, int(time.time() - cached['time']))
+            saved = f"; last successful ready: {len(cached['ids'])} beads, {age}s old (informational)"
+        hook_diagnostic(mode, 'runs: queue could not be read: ' + detail + saved)
         return 0
     if mode == 'stop' and ids:
+        action = 'refresh the queue with runs.py ready, dispatch what it lists' if stale else 'dispatch them'
         print(json.dumps({'decision': 'block', 'reason':
-              'Idle ready beads: ' + ', '.join(ids) + '; dispatch them in the background, then end the turn.'}))
+              'Idle ready beads: ' + ', '.join(ids) + stale + f'; {action} in the background, then end the turn.'}))
     elif mode == 'compact':
-        print(f'Running workers: {workers}\nDispatchable ready beads: {len(ids)} (first 15)')
+        print(f'Running workers: {workers}\nDispatchable ready beads: {len(ids)} (first 15)' + stale)
         print('\n'.join(ids[:15]))
     return 0
 
@@ -725,8 +763,9 @@ def main():
     triage = sub.add_parser('hold', help='allow Stop during goal triage until the current worker run ends')
     triage.add_argument('goal', type=identifier)
     triage.add_argument('--by', required=True, type=identifier, help='running bead doing the triage')
-    sub.add_parser('stop', help='Claude Code Stop hook; 15s read budget, allow stop on errors with a system message and cached count and age')
-    sub.add_parser('compact', help='Claude Code compact hook; 15s read budget, report errors with cached count and age on stdout')
+    sub.add_parser('stop', help='Claude Code Stop hook; cache ready for 60s or until runs change; '
+                              '15s refresh budget, use cached list on timeout')
+    sub.add_parser('compact', help='Claude Code compact hook; share Stop cache and refresh budget')
     internal = sub.add_parser('_run')
     internal.add_argument('prefix')
     args = parser.parse_args()

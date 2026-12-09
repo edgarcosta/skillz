@@ -7,23 +7,25 @@ description: >-
 
 # Bead orchestration
 
-Keep one conversation with the user. Beads hold the plan and context.
-Permit only enumerated orchestration control entry points with exact argument and path grammars;
-delegate implementation, tracker edits and renders, and live checks.
+Keep one conversation with the user.
+Beads hold the plan and context.
+Permit only enumerated orchestration control entry points with exact argument and path grammars; delegate implementation, tracker edits and renders, and live checks.
 When [local.md](local.md) exists, read its session-role binding before the first dispatch.
 For Claude Code, this session's ID is `${CLAUDE_SESSION_ID}`; register that rendered value.
 When this conversation owns a tracker, start each user turn with [handback-tracker's Publish and read back](../handback-tracker/SKILL.md#publish-and-read-back), step 4.
-Then read `bd list --label orch:active --limit 0`. Dispatch live branch, PR, and issue checks
-to a mechanical-lane worker using handback-tracker's `scripts/handback-state`; the orchestrator
-reads its report. Before any handback, dispatch that skill's complete pre-handback pass.
+Then read `bd list --label orch:active --limit 0`.
+Dispatch live branch, PR, and issue checks to a mechanical-lane worker using handback-tracker's `scripts/handback-state`; the orchestrator reads its report.
+Before any handback, dispatch that skill's complete pre-handback pass.
 Act on changes first.
 Keep each chat message to at most five lines; put longer material on the tracker or a linked page.
 Launch every dispatch from the main checkout with absolute paths; never change into a worktree.
 Every brief names a summary file of at most six lines in the main checkout's excluded scratch directory.
 Read that summary and delegate detailed reads.
 Reading any worktree file, even a report's last lines, loads its CLAUDE.md into the orchestrator's context.
-Start every appended bead note with its date from `date -u`.
-Append through `bead-notes <id> --append-notes TEXT` (0: updated; 2: refused or invalid input; other failures: nonzero).
+At each state change, replace the bead's notes through `bead-notes <id> --notes TEXT` (0: updated; 2: refused or invalid input; other failures: nonzero).
+Start with the date from `date -u`, then one short current state: "Done: ...; in flight: ...; next: ...; evidence: <file>".
+Carry over the rulings, branch, worktree, starting revision, prerequisite heads, dependency inputs, and small-call decisions the current notes hold.
+Put evidence for every done-condition clause in the named report or summary file, and reference that file in the notes.
 
 ## 1. Write or resume the tree
 
@@ -53,14 +55,11 @@ whose parts demand different tiers. Use
 `bd create --parent <goal> --acceptance '<condition>' --labels tier:<tier> --description 'Tier: <tier>, because <reason>. ...'`
 and `bd dep add <child> <prerequisite>`.
 
-Within an already authorized exploration goal, make research directions that a trial of bounded
-cost can settle work children, not decision beads. Give each trial a cost limit, stopping
-criterion, and separate output; dispatch independent trials concurrently within worker capacity.
+Within an already authorized exploration goal, make research directions that a trial of bounded cost can settle work children, not decision beads.
+Give each trial a cost limit, stopping criterion, and separate output; dispatch independent trials concurrently within worker capacity.
 Questions or tentative suggestions alone receive answers and do not authorize trials.
-Keep methods with demonstrated useful cases, recording their supported examples and failures
-even when they cannot finish the whole goal.
-In each trial child's existing notes, record a dated entry with the question, method, inputs,
-code version, result, evidence location, and resulting decision.
+Keep methods with demonstrated useful cases, recording their supported examples and failures even when they cannot finish the whole goal.
+In each trial child's report, record a dated entry with the question, method, inputs, code version, result, evidence location, and resulting decision.
 
 The goal bead's description, or its expander brief, records the authorized goal, its priority order, and work the user deferred.
 Specs too long for a bead field go in an excluded working directory. The child's
@@ -138,21 +137,19 @@ Include effects outside Git in the assessment; changed evidence requires a fresh
 Only then decide whether to dispatch the remaining work; preserve completed results and partial edits.
 The next successful dispatch carries that assessment even after a failed pick and records both runs and accounts in the report.
 
-The helper supplies the standard prompt. Without the binding, put the same contract in the native brief:
-read the child and goal with one issue per bd call, do only this child, append evidence for every done-condition clause,
-and commit on the named child branch. State the scope positively:
-"Write the files this bead names and its notes; change nothing else."
-For trial children, include the cost limit, stopping criterion, separate output, rule for keeping methods
-with demonstrated useful cases, and dated evidence fields from section 1 in the brief.
-When the bead, goal, code, and repo conventions leave more than one defensible answer
-that a bounded trial within the authorized exploration cannot settle,
-record options and end with `DECISION: <the question in one sentence>`.
-For choices a bounded trial within the authorized exploration can settle,
-record each direction as proposed trial work in its notes and summary, and stop.
+The helper supplies the standard prompt.
+Without the binding, put the same contract in the native brief.
+Read the child and goal with one issue per bd call, and do only this child.
+Put evidence for every done-condition clause in the named report or summary file.
+Replace dated current-state notes through `bead-notes <id> --notes TEXT`, carrying over the rulings, branch, worktree, starting revision, prerequisite heads, dependency inputs, and small-call decisions they hold.
+Commit on the named child branch.
+State the scope positively: "Write the files this bead names and its notes; change nothing else."
+For trial children, include the cost limit, stopping criterion, separate output, rule for keeping methods with demonstrated useful cases, and dated evidence fields from section 1 in the brief.
+When the bead, goal, code, and repo conventions leave more than one defensible answer that a bounded trial within the authorized exploration cannot settle, record options and end with `DECISION: <the question in one sentence>`.
+For choices a bounded trial within the authorized exploration can settle, record each direction as proposed trial work in its notes and summary, and stop.
 Make small calls with a conventional default and note them in the bead.
 A headless worker has no later turn: it records pending work and stops when blocked.
-Its final reply is a summary of at most five lines: outcome, evidence, and pending work;
-write it to the named main-checkout summary file for the result helper.
+Its final reply is a summary of at most five lines: outcome, evidence, and pending work; write it to the named main-checkout summary file for the result helper.
 
 Point workers at skill files they can read. For a harness-bundled skill they cannot access,
 copy the needed contract into the worker's scratch directory and name that absolute path in the bead.
@@ -160,29 +157,24 @@ Keep bundled harness text out of the committed skill.
 
 ## 3. Check and review each return
 
-A worker return ending on a `DECISION` line goes to section 4 alone, not a failed
-done-condition check or a review round.
+A worker return ending on a `DECISION` line goes to section 4 alone, not a failed done-condition check or a review round.
 A return recording proposed trial work goes to section 1 before acceptance checks or review.
 Create bounded trial children and make unfinished work depend on them.
-Set the unfinished child back to `open` with `bd update <child> --status open`;
-resume it with a fresh worker after those prerequisites close.
-Before resuming, append each closed trial's resulting decision and evidence location
-to the unfinished child's notes.
-For completed work, the orchestrator dispatches an independent
-check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
+Set the unfinished child back to `open` with `bd update <child> --status open`; resume it with a fresh worker after those prerequisites close.
+Before resuming, replace the unfinished child's notes with its current state and each closed trial's resulting decision and evidence location, carrying over the rulings, branch, worktree, starting revision, prerequisite heads, dependency inputs, and small-call decisions the notes hold.
+For completed work, the orchestrator dispatches an independent check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
 A reviewer who independently verifies acceptance supplies this check.
 A failed check gets one fresh fix worker at the child's tier, then an independent recheck.
-As soon as each child returns, run `review-loop` on its own diff from the recorded starting
-revision to its returned head. Its first round is `audit-changes`; it ends there when no fixes
-are needed. Use the binding's reviewer selection for acceptance; `audit-changes` owns its lanes.
-Follow the loop's bounds, with fresh one-shot fix workers at the child's tier and acceptance
-rechecked after fixes. Route decisions through section 4. Record the audited head, outcome,
-and remaining items in the child's notes before closure releases dependents. Close only when acceptance holds and review permits
-proceeding; if acceptance still fails or review leaves a blocker, keep the child open and report.
-As soon as closure is justified, run `bd close <child>` and
-`bd update <child> --remove-label orch:active`. Then refresh at once what it built in every structured decision record
-it depended on, with complete branch/PR/issue links. Use current ruling data and the binding's
-stored-source record form; local.md covers decisions without a structured record.
+As soon as each child returns, run `review-loop` on its own diff from the recorded starting revision to its returned head.
+Its first round is `audit-changes`; it ends there when no fixes are needed.
+Use the binding's reviewer selection for acceptance; `audit-changes` owns its lanes.
+Follow the loop's bounds, with fresh one-shot fix workers at the child's tier and acceptance rechecked after fixes.
+Route decisions through section 4.
+Record the audited head, outcome, and remaining items in the child's notes before closure releases dependents.
+Close only when acceptance holds and review permits proceeding; if acceptance still fails or review leaves a blocker, keep the child open and report.
+As soon as closure is justified, run `bd close <child>` and `bd update <child> --remove-label orch:active`.
+Then refresh at once what it built in every structured decision record it depended on, with complete branch/PR/issue links.
+Use current ruling data and the binding's stored-source record form; local.md covers decisions without a structured record.
 
 ## 4. Record decisions and proceed
 
