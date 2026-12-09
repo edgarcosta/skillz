@@ -12,10 +12,10 @@ Short is not the goal. Cut the story of how you got here; keep every fact the re
 ## Before the first Markdown edit
 
 For an existing file, capture its exact pre-edit bytes in excluded worktree scratch, including changes already present at task start.
-Pass that snapshot explicitly to the checker with `--baseline SNAPSHOT`.
+Pass that snapshot explicitly to the check below with `--baseline SNAPSHOT`.
 Use a revision only after verifying byte equality with the pre-edit file; never silently substitute HEAD.
 A missing baseline makes edited-file validation incomplete.
-New Markdown files and message drafts, including standard input, are checked in full.
+New Markdown files and message drafts are checked in full; write a message draft to a file in excluded scratch first.
 
 ## 1. The point goes in the first line
 
@@ -78,23 +78,17 @@ If the reader must do something, the last line names that one thing: approve, co
 
 ## Before sending
 
-Run the checker after the final Markdown edit and before handback, and before sending a message in the user's name:
+Run the checker after the final Markdown edit and before handback, and before sending a message in the user's name.
+Do it through the writing-for-humans-check skill, which runs `scripts/check.py` from this directory on a cheaper model.
+Pass the file's absolute path, then `--baseline SNAPSHOT` for an edited existing file, then `report-only` when the words are the user's own.
+It fixes padding, vagueness, and layout findings in place.
+It returns the checker's final line, `clean`, `findings`, or `incomplete`, with a reason for each finding it kept.
+In a harness that cannot run a skill on another model, follow that skill's steps yourself.
 
-    python3 <this directory>/scripts/check.py --baseline SNAPSHOT EDITED.md
-    python3 <this directory>/scripts/check.py --new DRAFT.md
-    python3 <this directory>/scripts/check.py - < DRAFT.md
-
-The checker reports findings and never rewrites a file.
-It checks sentence layout in touched paragraphs using parsed Markdown; its `--help` explains preservation diagnostics and parser requirements.
-It also lists sentences over 25 words, hedges, filler words, idioms, preamble and closing pleasantries, non-ASCII characters, attribution trailers, and grammar when harper-cli is installed.
-Its final line is one of `clean`, `findings`, or `incomplete`.
-Diagnostic findings exit 0; incomplete checks exit nonzero, including operational failures, missing parsers, and unavailable baselines.
-A successful process exit does not resolve a finding.
 Each finding needs a correction or a specific recorded review disposition before validation is complete.
-Keep ambiguous findings visible for review, without automatic edits or a mechanical send gate.
-Fix hits that are padding or vagueness.
-Keep hits that carry real uncertainty or technical meaning, and record why they remain.
-Never edit text inside a quote, a command, or a code block, even when it is flagged.
+Decide the findings it leaves for you, and every finding in `report-only` mode, under Scope below.
+`incomplete` means the check did not run; fix the cause and run it again.
+Read the file after the check returns, since it may have reworded sentences.
 Separately review content: confirm that the requested sentences exist, the requested edit occurred, and the response is not a refusal.
 The report is for you; keep it out of your reply.
 

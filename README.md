@@ -14,6 +14,7 @@ decision, and writing text that people will read. They work in Claude Code and C
 - **review-protocol**: Shared lane brief and run script for audit-changes and harden-plan. Not invoked directly.
 - **review-queue**: Audit requested pull requests, prepare small fixes and review drafts, and collect the maintainer's next actions.
 - **writing-for-humans**: Use when drafting or revising something the user will send, post, file, or keep: a PR body, a review, an issue, a status update, a summary, an email, a message to a colleague. Ordinary replies in this conversation keep their usual style.
+- **writing-for-humans-check**: Use when a writing-for-humans draft is final and needs its checker run. Pass the file's absolute path, optionally followed by --baseline SNAPSHOT and report-only. Fixes padding, vagueness, and layout findings in place and returns the checker's final line with a reason for each finding kept.
 
 `audit-changes`, `harden-plan` and `review-loop` read their reviewer briefs and run script
 from `review-protocol`, so copy it alongside them. The audits send work to other agents

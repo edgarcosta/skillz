@@ -80,7 +80,7 @@ With `ORCH_RUN_DIR` set, start orchestration by running `python3 -B scripts/runs
 It records the goal, repo, and run directory in `~/.cache/bead-orchestration/<harness-session-id>.json` for the compaction hook; remove that marker when the session stops orchestrating.
 Run `python3 -B scripts/runs.py ready --parent <goal>` from the bd repo, using the same absolute script path and `ORCH_RUN_DIR`, as that goal's dispatch queue.
 Refresh that queue when a ready list arrives and after each completion.
-Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through acceptance and review.
+Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through its acceptance check.
 After a worker finishes, dispatch the goal's planned beads in priority order, in the background; beads that workers file wait under the label `proposed`.
 For `ready`, exit 0 means idle (no work to dispatch), exit 1 means dispatch the listed work, and exit 2 means report an error; `ready` reads without starting a server or migrating a store.
 It excludes non-work types, the labels above, and live workers recorded in `ORCH_RUN_DIR`.
@@ -89,9 +89,9 @@ Read [local.md](local.md), or section 7 when it does not exist; dispatch what th
 Stop and report failed dispatches or exhausted picks; never route around them.
 
 Give each ready child its own named branch and isolated worktree nested under the goal worktree.
-Stack it on its prerequisites' audited heads, or the goal branch when it has none; include every prerequisite when there are several.
+Stack it on its prerequisites' checked heads, or the goal branch when it has none; include every prerequisite when there are several.
 Record the branch, worktree, starting revision, and prerequisite heads in the bead and brief.
-Dispatch starting-revision merges and integration of audited heads into the goal branch before section 5 to one-shot `tier:mid` workers; send ambiguous conflicts to section 4.
+Dispatch starting-revision merges and integration of checked heads into the goal branch before section 5 to one-shot `tier:mid` workers; send ambiguous conflicts to section 4.
 List `proposed` beads in the goal notes, and dispatch one only after removing its label with your own or the user's approval.
 Dispatch ready work children concurrently within worker capacity, in the goal's priority order, before optional dispatcher improvements.
 Release priority orders handbacks, not independent lane starts.
@@ -151,7 +151,7 @@ Point workers at skill files they can read. For a harness-bundled skill they can
 copy the needed contract into the worker's scratch directory and name that absolute path in the bead.
 Keep bundled harness text out of the committed skill.
 
-## 3. Check and review each return
+## 3. Check each return
 
 A worker return ending on a `DECISION` line goes to section 4 alone, not a failed done-condition check or a review round.
 A return recording proposed trial work goes to section 1 before acceptance checks or review.
@@ -159,15 +159,11 @@ Create bounded trial children and make unfinished work depend on them.
 Set the unfinished child back to `open` with `bd update <child> --status open`; resume it with a fresh worker after those prerequisites close.
 Before resuming, replace the unfinished child's notes with its current state and each closed trial's resulting decision and evidence location, carrying over the rulings, branch, worktree, starting revision, prerequisite heads, dependency inputs, and small-call decisions the notes hold.
 For completed work, the orchestrator dispatches an independent check of the done-condition before closing a child; a worker's "tests pass" is a claim to check.
-A reviewer who independently verifies acceptance supplies this check.
+Pick that checker through the binding's reviewer selection.
 A failed check gets one fresh fix worker at the child's tier, then an independent recheck.
-As soon as each child returns, run `review-loop` on its own diff from the recorded starting revision to its returned head.
-Its first round is `audit-changes`; it ends there when no fixes are needed.
-Use the binding's reviewer selection for acceptance; `audit-changes` owns its lanes.
-Follow the loop's bounds, with fresh one-shot fix workers at the child's tier and acceptance rechecked after fixes.
-Route decisions through section 4.
-Record the audited head, outcome, and remaining items in the child's notes before closure releases dependents.
-Close only when acceptance holds and review permits proceeding; if acceptance still fails or review leaves a blocker, keep the child open and report.
+Run no `review-loop` or `audit-changes` on a child: the goal's one full audit is section 5's, on the integrated branch before the PR.
+Record the checked head, outcome, and remaining items in the child's notes before closure releases dependents.
+Close only when acceptance holds; if it still fails after the recheck, keep the child open and report.
 As soon as closure is justified, run `bd close <child>` and `bd update <child> --remove-label orch:active`.
 Then refresh at once what it built in every structured decision record it depended on, with complete branch/PR/issue links.
 Use current ruling data and the binding's stored-source record form; local.md covers decisions without a structured record.
@@ -188,19 +184,18 @@ a ruling in chat on a recorded jury card is a human ruling, recorded as in secti
 
 ## 5. Review the whole branch and hand back
 
-When every child is closed, write the PR body for the whole branch, under the repo's
-PR rules, then run one final multi-model review on the branch before the PR: run
-`review-loop` on the integrated goal branch, which reads the change's scope from
-that body. Its first round is the `audit-changes` pass; it ends there when nothing needs fixing.
-The orchestrator still never implements: dispatch each fix the loop calls for as a
-one-shot worker picked for `tier:mid`; triage stays with the loop's judge. The loop owns
-its bounded follow-up reviews.
+When every child is closed, write the PR body for the whole branch under the repo's PR rules.
+Then run the goal's one multi-model review before the PR: `review-loop` on the integrated goal branch, which reads the change's scope from that body.
+Its first round is the `audit-changes` pass; it ends there when nothing needs fixing.
+The orchestrator still never implements: dispatch each fix the loop calls for as a one-shot worker picked for `tier:mid`; triage stays with the loop's judge.
+The loop owns its bounded follow-up reviews.
 Record any jury at the loop's cap through section 4, with dependencies for affected work.
 Refresh its built text through the stored-source form once the loop's fix lands.
 List every open item in the children's notes at handback, whatever recorded it.
 After the audit, put each item it did not raise again in the PR body's limitations.
 Keep these items out of audit-changes lane prompts, which forbid orchestrator prose.
-Hand back under the repo's push/PR rules. The parent stays open until the user merges.
+Hand back under the repo's push/PR rules.
+The parent stays open until the user merges.
 
 ## 6. Review decisions and approve corrections
 
