@@ -79,11 +79,17 @@ If the reader must do something, the last line names that one thing: approve, co
 ## Before sending
 
 Run the checker after the final Markdown edit and before handback, and before sending a message in the user's name.
-Do it through the writing-for-humans-check skill, which runs `scripts/check.py` from this directory on a cheaper model.
+Hand it to a worker on a cheap model, told to use the writing-for-humans-check skill and return only that skill's report.
 Pass the file's absolute path, then `--baseline SNAPSHOT` for an edited existing file, then `report-only` when the words are the user's own.
-It fixes padding, vagueness, and layout findings in place.
+That skill runs `scripts/check.py` from this directory and fixes padding, vagueness, and layout findings in place.
 It returns the checker's final line, `clean`, `findings`, or `incomplete`, with a reason for each finding it kept.
-In a harness that cannot run a skill on another model, follow that skill's steps yourself.
+
+If `dispatching-agents/local.md` exists, pick the worker with `fleet-pick --lane wfh.check --json` and launch the returned wrapper, model, and args through `fleet-run` as that file shows.
+When this session bypasses permissions, add the worker harness's bypass flag, `--dangerously-skip-permissions` for Claude Code or `--dangerously-bypass-approvals-and-sandbox` for Codex.
+When this session prompts for permissions, pick with `fleet-pick --lane wfh.check --native <your wrapper> --json` instead and spawn the returned model with your harness's agent tool.
+On a failed dispatch, rerun the same pick once with `--retry <file holding its output>`.
+Without that binding, spawn the worker with your harness's agent tool on its cheapest model.
+When the picker exits nonzero, the retry fails too, or the harness cannot spawn a worker, follow the check skill's steps yourself.
 
 Each finding needs a correction or a specific recorded review disposition before validation is complete.
 Decide the findings it leaves for you, and every finding in `report-only` mode, under Scope below.

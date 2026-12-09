@@ -1,9 +1,6 @@
 ---
 name: writing-for-humans-check
 description: Use when a writing-for-humans draft is final and needs its checker run. Pass the file's absolute path, optionally followed by --baseline SNAPSHOT and report-only. Fixes padding, vagueness, and layout findings in place and returns the checker's final line with a reason for each finding kept.
-model: haiku
-context: fork
-background: false
 ---
 
 # Check a writing-for-humans draft
