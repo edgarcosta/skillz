@@ -7,6 +7,8 @@ NAME.summary, NAME.exit, and its log. Repeated names get -r2, -r3, etc.
 This route uses fleet-check on PATH, without fleet-pick, fleet-run, or bd.
 It returns the runner's exit code; unsupported argv produces a rejection report.
 Other dispatch lanes retain their model worker behavior.
+The pre-launch bd show read has a 60-second budget, including lock retries
+and command runtime, with 1, 2, 4, then at most 8 seconds between attempts.
 """
 
 import argparse
@@ -25,6 +27,8 @@ import time
 
 
 SMALL_ROUND_SECONDS = 600
+DISPATCH_BD_WAIT_SECONDS = 60
+DISPATCH_BD_BACKOFF_SECONDS = (1, 2, 4, 8)
 
 
 def records(directory, bead):
@@ -179,6 +183,14 @@ def run_dir():
     return worktree, Path(os.environ.get('ORCH_RUN_DIR', worktree / 'docs/superpowers/bead-runs')).resolve()
 
 
+def checkout_holding(directory):
+    while not directory.is_dir():
+        directory = directory.parent
+    top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=directory,
+                         capture_output=True, text=True)
+    return None if top.returncode else Path(top.stdout.strip())
+
+
 def identifier(value):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', value):
         raise argparse.ArgumentTypeError('expected a bead id')
@@ -220,6 +232,36 @@ def store_environment(directory):
     return env
 
 
+def read_dispatch_child(bead, worktree, env):
+    command = ['bd', 'show', bead, '--json']
+    started = time.monotonic()
+    end = started + DISPATCH_BD_WAIT_SECONDS
+    attempt = 0
+    failure = None
+    while (remaining := end - time.monotonic()) > 0:
+        try:
+            result = subprocess.run(command, cwd=worktree, env=env, capture_output=True,
+                                    text=True, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            break
+        if not result.returncode:
+            return json.loads(result.stdout)[0]
+        failure = (result.stderr or result.stdout).strip() or f'bd exited {result.returncode}'
+        if not any(message in failure.lower() for message in (
+                'database is locked', 'context canceled', 'lock already held',
+                'lock busy:', 'waiting for bootstrap lock')):
+            raise ValueError(f'{shlex.join(command)}: {failure}')
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(DISPATCH_BD_BACKOFF_SECONDS[min(attempt, len(DISPATCH_BD_BACKOFF_SECONDS) - 1)],
+                       remaining))
+        attempt += 1
+    elapsed = time.monotonic() - started
+    detail = f'; store stayed locked or command canceled; last error: {failure}' if failure else ''
+    raise ValueError(f'{shlex.join(command)}: read timed out after {elapsed:.1f} seconds{detail}')
+
+
 def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review,
              small_round=False, small_round_kind=None, read_only=False, force=None):
     if lane == 'checks':
@@ -242,7 +284,7 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
             recovery = json.loads(recovery_file.read_text())
             if recovery['digest'] != effects_snapshot(worktree, directory, previous_prefix)['digest']:
                 raise ValueError('replacement held: partial effects changed after inspection')
-    child = json.loads(subprocess.check_output(['bd', 'show', bead, '--json'], cwd=worktree, env=env))[0]
+    child = read_dispatch_child(bead, worktree, env)
     tiers = [label for label in child.get('labels', []) if label.startswith('tier:')]
     if (len(tiers) != 1 or tiers[0] not in ('tier:cheap', 'tier:mid', 'tier:top')
             or not child.get('acceptance_criteria')):
@@ -251,8 +293,13 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
     if len(parents) != 1:
         raise ValueError('work child needs one goal parent')
     goal = parents[0]
-    branch = subprocess.check_output(['git', 'symbolic-ref', '--short', 'HEAD'],
-                                     cwd=worktree, text=True).strip()
+    head = subprocess.run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+                          cwd=worktree, stdout=subprocess.PIPE, text=True)
+    if head.returncode == 1:
+        raise ValueError(f'ORCH_WORKTREE {worktree} has a detached HEAD; put it on a branch first: '
+                         f'git -C {shlex.quote(str(worktree))} switch -c <branch>')
+    head.check_returncode()
+    branch = head.stdout.strip()
     start = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=worktree, text=True).strip()
     prefix, log = reserve_run(directory, bead)
     request = ['fleet-pick', '--lane', lane, '--json', '--wave', goal]
@@ -283,14 +330,21 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
         forced_model = (force or '').partition(':')[2]
         if not forced_model and pick['tier'] != tiers[0].removeprefix('tier:'):
             raise ValueError('picked lane tier differs from the child tier')
+        main = checkout_holding(directory) or worktree
+        copy = f', not the copy in {worktree}' if main != worktree else ''
         commit_instruction = ('Commit nothing; change only the files this bead names and its notes.'
-                              if read_only else f'Commit the named changes on {branch}.')
+                              if read_only else
+                              f'Commit the tracked files you change on {branch}, never files under '
+                              'excluded scratch directories; when the bead says no commits, commit nothing.')
         prompt = (
             f'Read child {bead} and goal {goal} with bd show, one issue per bd call. '
             f'Work in {worktree} on branch {branch}.\n'
             f'Starting commit: {start}\n'
             'Write the files this bead names and its notes; change nothing else.\n'
             'Do only this child. Put evidence for every done-condition clause in the named report or summary file.\n'
+            f'Write reports and tracker files in the main checkout {main} by absolute path: '
+            f'relative docs/superpowers/ paths in the bead or brief mean {main}/docs/superpowers/{copy}, '
+            'unless they say the worktree.\n'
             f'Replace its notes through bead-notes {bead} --notes TEXT with one short current state: '
             'Done: ...; in flight: ...; next: ...; evidence: <file>.\n'
             'Start that state with its date from date -u.\n'

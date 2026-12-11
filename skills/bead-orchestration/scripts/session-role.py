@@ -365,7 +365,7 @@ def shell_operation(data, scope, session):
         index += 2 if arguments[index] in ('--small-round-kind', '--force') else 1
     flags, arguments = arguments[:index], arguments[index:]
     family = lambda value: value in ('openai', 'anthropic', 'google')
-    return (options(flags + families, {'--yolo': None, '--small-round': None, '--read-only': None,
+    return (options(flags + families, {'--yolo': None, '--small-round': None, '--read-only': None, '--review': None,
                            '--force': lambda value: bool(value) and not value.startswith('-'),
                            '--small-round-kind': lambda value: value in ('edit', 'readback'),
                            '--author-family': family, '--reviewed-family': family},
