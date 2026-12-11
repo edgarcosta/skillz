@@ -12,6 +12,7 @@ and command runtime, with 1, 2, 4, then at most 8 seconds between attempts.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
@@ -26,6 +27,8 @@ import tempfile
 import time
 
 
+DEFAULT_MAX_LIVE = 5
+CAP_REACHED = 6
 SMALL_ROUND_SECONDS = 600
 DISPATCH_BD_WAIT_SECONDS = 60
 DISPATCH_BD_BACKOFF_SECONDS = (1, 2, 4, 8)
@@ -159,6 +162,7 @@ def dispatch_check(name, brief):
             or not data['command'] or not all(isinstance(word, str) for word in data['command'])):
         raise ValueError('check brief must contain only a command array of argv strings')
     prefix, log = reserve_run(directory, name)
+    Path(prefix + '.pid').write_text(str(os.getpid()) + '\n')
     report = Path(prefix + '.json')
     command = ['fleet-check', '--report', str(report), '--', *data['command']]
     try:
@@ -562,15 +566,6 @@ def running_workers(directory):
         if match:
             record(match[1], 'process:' + line.split()[0])
 
-    latest = {}
-    for path in directory.glob('*.log'):
-        bead = re.sub(r'-r[0-9]+$', '', path.stem)
-        if bead not in latest or path.stat().st_mtime_ns > latest[bead].stat().st_mtime_ns:
-            latest[bead] = path
-    for path in latest.values():
-        if not path.with_suffix('.pid').exists() and not path.with_suffix('.exit').exists():
-            record(path.stem, 'log:' + path.name)
-
     for path in directory.glob('*.pid'):
         if path.with_suffix('.exit').exists():
             continue
@@ -585,6 +580,51 @@ def running_workers(directory):
             pass
         record(path.stem, 'pid:' + str(pid))
     return beads
+
+
+def unread_runs(directory, live=None):
+    states = {'running': [], 'finished-unread': [], 'stopped': []}
+    names = {path.stem for pattern in ('*.log', '*.pid') for path in directory.glob(pattern)}
+    if not names:
+        return states
+    if live is None:
+        live = running_workers(directory)
+    for name in sorted(names):
+        prefix = str(directory / name)
+        if name in live and not Path(prefix + '.exit').exists():
+            state = 'running'
+        elif Path(prefix + '.recorded').exists():
+            continue
+        elif not Path(prefix + '.exit').exists():
+            state = 'stopped'
+        else:
+            report = saved_report(prefix)
+            state = ('stopped' if report and report['supervisor_status'] in (124, 125)
+                     else 'finished-unread')
+        states[state].append(name)
+    return states
+
+
+def unread_summary(states):
+    return '\n'.join(f"{label}: " + (', '.join(states[state]) or 'none') for state, label in (
+        ('running', 'Running workers'), ('finished-unread', 'Finished-unread workers'),
+        ('stopped', 'Stopped workers')))
+
+
+def occupied_slots(states):
+    return len(states['running']) + len(states['finished-unread'])
+
+
+def record_run(run):
+    _, directory = run_dir()
+    states = unread_runs(directory)
+    if run in states['running']:
+        raise ValueError('read and record the outcome after the worker stops')
+    if not Path(str(directory / run) + '.log').exists():
+        raise ValueError('no recorded run')
+    Path(str(directory / run) + '.recorded').write_text(str(time.time()) + '\n')
+    print(f'{run}: outcome recorded')
+    return 0
 
 
 def worker_evidence(workers, bead):
@@ -637,7 +677,7 @@ def ready_cache(root, directory, parent):
 
 
 def ready_runs(directory, workers):
-    files = sorted(path.name for pattern in ('*.log', '*.pid', '*.exit')
+    files = sorted(path.name for pattern in ('*.log', '*.pid', '*.exit', '*.recorded')
                    for path in directory.glob(pattern))
     return dict(files=files, workers={stem: sorted(evidence) for stem, evidence in workers.items()})
 
@@ -695,23 +735,23 @@ def store_reader(root, deadline):
     return bd
 
 
-def ready_work(root, directory, parent=None, deadline=120):
+def ready_work(root, directory, parent=None, deadline=120, max_live=DEFAULT_MAX_LIVE):
     bd = store_reader(root, deadline)
     workers = running_workers(directory)
     runs = ready_runs(directory, workers)
-    active = set(workers) | {re.sub(r'-r[0-9]+$', '', worker) for worker in workers}
+    states = unread_runs(directory, workers)
+    unread = set(states['running'] + states['finished-unread'])
+    active = set(workers) | unread
+    active |= {re.sub(r'-r[0-9]+$', '', worker) for worker in active}
     ready = bd('ready', '--limit', '0', *(['--parent', parent] if parent else []))
     ids = [bead['id'] for bead in ready
            if bead.get('status') == 'open'
            and bead.get('issue_type') in ('task', 'bug', 'feature', 'chore')
            and not {'owner-action', 'parked', 'orch-state', 'proposed'}.intersection(bead.get('labels') or [])
            and bead['id'] not in active]
-    queue = {bead['id'] for bead in ready}
-    counted = {re.sub(r'-r[0-9]+$', '', stem) for stem, evidence in workers.items()
-               if stem in queue or re.sub(r'-r[0-9]+$', '', stem) in queue
-               or any(not item.startswith('process:') for item in evidence)}
-    cache_ready(root, directory, parent, ids, len(counted), runs)
-    return ids, len(counted)
+    count = occupied_slots(states)
+    cache_ready(root, directory, parent, ids, count, runs)
+    return ids[:max(0, max_live - count)], count
 
 
 def marker(session):
@@ -740,8 +780,7 @@ def compact_hook():
             print(f'Goal notes, last {len(shown)} of {len(notes)} lines:' if len(shown) < len(notes)
                   else 'Goal notes:')
             print('\n'.join(shown) or 'none')
-        names = sorted(running_workers(Path(config['run_dir'])))
-        print('Running workers: ' + (', '.join(names) or 'none'))
+        print(unread_summary(unread_runs(Path(config['run_dir']))))
         return 0
     # runs.py dispatch sets ORCH_BEAD for the worker it launches.
     bead_id = os.environ.get('ORCH_BEAD', '')
@@ -785,7 +824,8 @@ def orchestration_hook(mode):
         runs = ready_runs(directory, live)
         # A minute bounds missed external bead edits while avoiding a store read at every turn end.
         if cached and time.time() - cached['time'] < 60 and cached.get('runs') == runs:
-            ids, workers = cached['ids'], cached['workers']
+            workers = cached['workers']
+            ids = cached['ids'][:max(0, DEFAULT_MAX_LIVE - workers)]
             stale = f"; cached ready list, {max(0, int(time.time() - cached['time']))}s old"
         else:
             try:
@@ -794,9 +834,11 @@ def orchestration_hook(mode):
                 if not cached:
                     raise
                 live = running_workers(directory)
-                active = set(live) | {re.sub(r'-r[0-9]+$', '', stem) for stem in live}
-                ids = [bead for bead in cached['ids'] if bead not in active]
-                workers = len({re.sub(r'-r[0-9]+$', '', stem) for stem in live})
+                states = unread_runs(directory, live)
+                active = set(live) | set(states['running'] + states['finished-unread'])
+                active |= {re.sub(r'-r[0-9]+$', '', stem) for stem in active}
+                workers = occupied_slots(states)
+                ids = [bead for bead in cached['ids'] if bead not in active][:max(0, DEFAULT_MAX_LIVE - workers)]
                 age = max(0, int(time.time() - cached['time']))
                 stale = f'; cached ready list, {age}s old'
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
@@ -807,10 +849,15 @@ def orchestration_hook(mode):
             saved = f"; last successful ready: {len(cached['ids'])} beads, {age}s old (informational)"
         hook_diagnostic(mode, 'runs: queue could not be read: ' + detail + saved)
         return 0
+    states = unread_runs(directory)
+    summary = unread_summary(states) if any(states.values()) else ''
     if mode == 'stop' and ids:
         action = 'refresh the queue with runs.py ready, dispatch what it lists' if stale else 'dispatch them'
         print(json.dumps({'decision': 'block', 'reason':
-              'Idle ready beads: ' + ', '.join(ids) + stale + f'; {action} in the background, then end the turn.'}))
+              'Idle ready beads: ' + ', '.join(ids) + stale + f'; {action} in the background, then end the turn.'
+              + ('\n' + summary if summary else '')}))
+    elif summary:
+        hook_diagnostic(mode, summary)
     return 0
 
 
@@ -821,10 +868,19 @@ def seconds(value):
     return number
 
 
+def positive_integer(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError('expected a positive integer')
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='action', required=True)
     start = sub.add_parser('dispatch')
+    start.add_argument('--max-live', type=positive_integer, default=DEFAULT_MAX_LIVE,
+                       help='cap running plus finished-unread workers (default: 5); exit 6 when full')
     start.add_argument('--yolo', action='store_true',
                        help='inherit a session running without permission prompts')
     start.add_argument('--read-only', action='store_true', help='tell the worker to commit nothing')
@@ -843,6 +899,9 @@ def main():
     start.add_argument('bead', type=identifier)
     start.add_argument('effort', help='picker lane, or checks to run fleet-check without a model')
     start.add_argument('extra', nargs='?', default='', help='extra model instructions, or absolute JSON brief for checks')
+    sub.add_parser('unread', help='list running, finished-unread, and stopped runs not yet recorded')
+    record = sub.add_parser('record', help='record one stopped run outcome after reading result.sh')
+    record.add_argument('run', type=identifier)
     result = sub.add_parser('result')
     result.add_argument('beads', nargs='+', type=identifier)
     wait = sub.add_parser('wait', help='wait for one recorded run and deliver its supervisor summary and status')
@@ -852,6 +911,8 @@ def main():
     inspect.add_argument('--effects', help='dispatcher assessment, including effects outside git and the run log')
     inspect.add_argument('--remaining-work', help='safe remaining work for a separately authorized replacement')
     ready = sub.add_parser('ready', help='list dispatchable beads in the current bd repo; exits 0 empty, 1 ready, 2 error')
+    ready.add_argument('--max-live', type=positive_integer, default=DEFAULT_MAX_LIVE,
+                       help='limit output to free slots under this cap (default: 5)')
     ready.add_argument('--parent', type=identifier, help='limit work to this goal')
     ready.add_argument('--deadline', type=seconds, default=os.environ.get('ORCH_READY_DEADLINE', '120'),
                        help='total bd read budget in seconds (ORCH_READY_DEADLINE; default: 120); '
@@ -865,15 +926,29 @@ def main():
     sub.add_parser('stop', help='Claude Code Stop hook; cache ready for 60s or until runs change; '
                               '15s refresh budget, use cached list on timeout')
     sub.add_parser('compact', help='Claude Code compact hook: a marked session gets its goal notes and '
-                                    'running workers, a dispatched worker (ORCH_BEAD) its own bead; 15s bd budget')
+                                    'unread worker states, a dispatched worker (ORCH_BEAD) its own bead; 15s bd budget')
     internal = sub.add_parser('_run')
     internal.add_argument('prefix')
     args = parser.parse_args()
     try:
         if args.action == 'dispatch':
-            return dispatch(args.bead, args.effort, args.extra, args.yolo, args.author_family,
-                            args.reviewed_family, args.review, args.small_round, args.small_round_kind,
-                            args.read_only, args.force)
+            _, directory = run_dir()
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / '.dispatch.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                occupied = occupied_slots(unread_runs(directory))
+                if occupied >= args.max_live:
+                    print(f'runs: worker cap {args.max_live} reached ({occupied} running or finished-unread); '
+                          'read and record outcomes or raise with --max-live N after asking the user', file=sys.stderr)
+                    return CAP_REACHED
+                return dispatch(args.bead, args.effort, args.extra, args.yolo, args.author_family,
+                                args.reviewed_family, args.review, args.small_round, args.small_round_kind,
+                                args.read_only, args.force)
+        if args.action == 'unread':
+            print(unread_summary(unread_runs(run_dir()[1])))
+            return 0
+        if args.action == 'record':
+            return record_run(args.run)
         if args.action == 'result':
             return results(args.beads)
         if args.action == 'wait':
@@ -884,7 +959,7 @@ def main():
         if args.action == 'hold':
             return hold(Path.cwd(), directory, args.goal, args.by)
         if args.action == 'ready':
-            ids, _ = ready_work(Path.cwd(), directory, args.parent, args.deadline)
+            ids, _ = ready_work(Path.cwd(), directory, args.parent, args.deadline, args.max_live)
             if ids:
                 print('\n'.join(ids))
             return int(bool(ids))

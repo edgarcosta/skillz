@@ -197,6 +197,7 @@ def control_operation(words, data, scope, session, run_environment=None):
     source = lambda value: control_path(value, scope)
     output = lambda value: control_path(value, scope, output=True)
     family = lambda value: value in ('anthropic', 'openai', 'google')
+    positive_integer = lambda value: value.isdigit() and int(value) > 0
     if words[0] == 'date':
         return words[1:] in (['-u'], ['-u', '+%Y-%m-%dT%H:%M:%SZ'])
     if words[0] == 'cat':
@@ -253,8 +254,12 @@ def control_operation(words, data, scope, session, run_environment=None):
     skills = SCRIPTS.parent.parent
     if script == SCRIPTS / 'runs.py':
         if run_environment == 'worker':
+            if args[0] == 'unread':
+                return len(args) == 1
             if len(args) < 2 or not token(args[1]):
                 return False
+            if args[0] == 'record':
+                return len(args) == 2
             if args[0] == 'wait':
                 return len(args) == 2 and data.get('run_in_background') is True
             text = lambda value: bool(value) and not value.startswith('-')
@@ -266,7 +271,8 @@ def control_operation(words, data, scope, session, run_environment=None):
         if args[0] == 'mark':
             return len(args) == 3 and args[1] == session and token(args[2])
         if args[0] == 'ready':
-            return options(args[1:], {'--parent': token, '--deadline': positive_seconds})
+            return options(args[1:], {'--parent': token, '--deadline': positive_seconds,
+                                     '--max-live': positive_integer})
         return (args[0] == 'hold' and len(args) >= 2 and token(args[1])
                 and options(args[2:], {'--by': token}, ('--by',)))
     if script == skills / 'handback-tracker/scripts/handback-page.py':
@@ -362,10 +368,11 @@ def shell_operation(data, scope, session):
             index += 1
     index = 0
     while index < len(arguments) and arguments[index].startswith('-'):
-        index += 2 if arguments[index] in ('--small-round-kind', '--force') else 1
+        index += 2 if arguments[index] in ('--small-round-kind', '--force', '--max-live') else 1
     flags, arguments = arguments[:index], arguments[index:]
     family = lambda value: value in ('openai', 'anthropic', 'google')
     return (options(flags + families, {'--yolo': None, '--small-round': None, '--read-only': None, '--review': None,
+                           '--max-live': lambda value: value.isdigit() and int(value) > 0,
                            '--force': lambda value: bool(value) and not value.startswith('-'),
                            '--small-round-kind': lambda value: value in ('edit', 'readback'),
                            '--author-family': family, '--reviewed-family': family},

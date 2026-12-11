@@ -65,8 +65,9 @@ The goal bead's description, or its expander brief, records the authorized goal,
 Specs too long for a bead field go in an excluded working directory. The child's
 description names the file and part; keep its done-condition, tier, and notes in the bead.
 At every state change, update the parent's notes: done, in flight, next.
-To resume, read `bd show <goal>`, list `bd list --parent <goal> --all --limit 0`,
-and read its children. These records suffice without conversation history.
+To resume, read `bd show <goal>`, list `bd list --parent <goal> --all --limit 0`, and read its children.
+These records suffice without conversation history.
+On resuming a goal, report in at most five lines what was stopped mid-way and what you would start first, then wait for the user's go.
 
 ## 2. Dispatch ready children
 
@@ -83,7 +84,7 @@ Refresh that queue when a ready list arrives and after each completion.
 Before native dispatch, run `bd update <child> --claim`; keep the child `in_progress` through its acceptance check.
 After a worker finishes, dispatch the goal's planned beads in priority order, in the background; beads that workers file wait under the label `proposed`.
 For `ready`, exit 0 means idle (no work to dispatch), exit 1 means dispatch the listed work, and exit 2 means report an error; `ready` reads without starting a server or migrating a store.
-It excludes non-work types, the labels above, and live workers recorded in `ORCH_RUN_DIR`.
+It excludes non-work types, the labels above, and running or finished-unread workers recorded in `ORCH_RUN_DIR`, and lists at most the free worker slots.
 Dispatch authorized builds even when their handbacks are held for release.
 Read [local.md](local.md), or section 7 when it does not exist; dispatch what the binding returns for the child's tier.
 Stop and report failed dispatches or exhausted picks; never route around them.
@@ -100,7 +101,7 @@ When workers share an embedded beads store, each worker makes one issue per bd c
 For sustained concurrency, [trial upstream server mode](https://github.com/gastownhall/beads/blob/v1.0.4/docs/DOLT.md#migrating-between-backends).
 Back up first, point every worktree at the same database, and verify each worker's final notes persist.
 
-Use the binding's one-line dispatch helper when available: `scripts/dispatch.sh [--yolo] [--read-only] [--force SPEC] <bead> <effort> [extra]`.
+Use the binding's one-line dispatch helper when available: `scripts/dispatch.sh [--yolo] [--read-only] [--force SPEC] [--max-live N] <bead> <effort> [extra]`.
 Here effort names a picker lane; the returned pick supplies the model, effort, and arguments.
 The binding maps tiers to lanes.
 Use `--read-only` to tell the worker to commit nothing.
@@ -110,9 +111,17 @@ Set `ORCH_WORKTREE` to the absolute child worktree path and `ORCH_RUN_DIR` to an
 Set both on dispatch, result, wait, and inspect calls.
 The helper writes `<bead>[-rN].log`, `.exit`, `.prompt`, `.pick.json`, `.command.json`, `.pid`, and `.summary` there.
 It starts one background worker and returns at once; prior attempts stay intact.
-Exit 0 means launched, not completed; exit 2 means invalid input or launch failure; other picker failures, including exit 3 for no admissible pick, are returned unchanged.
+Exit 0 means launched, not completed.
+Exit 2 means invalid input or launch failure; exit 6 means the worker cap is full.
+Other picker failures, including exit 3 for no admissible pick, are returned unchanged.
+The default cap is five running plus finished-unread workers; `--max-live N` sets the cap for that dispatch or `ready` call.
+Ask the user before raising the cap above five.
 Run `scripts/result.sh <bead>...` for each run's exit code and a summary of at most five lines.
 Its status uses each bead's latest attempt: 0 when all succeeded, 1 for failure or interruption, or 2 for running or missing runs.
+After reading and recording an outcome in the bead, run `python3 -B scripts/runs.py record <run>` with the same environment and absolute script path to mark that attempt `.recorded`.
+Reading a result or waiting for it leaves it unread until this explicit record.
+Run `python3 -B scripts/runs.py unread` to list running, finished-unread, and stopped attempts; the turn-end and compaction hooks show the same groups.
+Stopped attempts remain listed until recorded and occupy no slot; recording an outcome leaves the small-round inspection requirement in force.
 End the orchestrator turn after dispatch; read the result when the worker returns.
 
 For a declared bounded edit or readback, opt in with `--small-round --small-round-kind edit`

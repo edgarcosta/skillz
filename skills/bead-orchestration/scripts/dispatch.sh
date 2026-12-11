@@ -3,7 +3,7 @@ arguments=("$@")
 bead=dispatch
 while (($#)); do
     case "$1" in
-        --small-round-kind|--force|--author-family|--reviewed-family)
+        --max-live|--small-round-kind|--force|--author-family|--reviewed-family)
             shift
             (($#)) && shift
             ;;
@@ -20,7 +20,7 @@ trap 'rm -f "$error"' EXIT
 python3 -B "$(dirname "$0")/runs.py" dispatch "${arguments[@]}" 2>"$error"
 status=$?
 cat "$error" >&2
-if ((status == 2)); then
+if ((status == 2 || status == 6)); then
     mv -f "$error" "$directory/$bead.dispatch.err"
 elif ((status == 0)); then
     rm -f "$directory/$bead.dispatch.err"
