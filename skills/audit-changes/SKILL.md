@@ -64,7 +64,29 @@ Skip the math finder for mechanical edits, build or metadata changes, and change
 
 Normalize candidates by root cause, changed location, trigger, and impact. Merge duplicates while retaining provenance tags for every finder that raised the issue.
 
-Validate every unique candidate in a fresh, independent agent context. Do not allow a validator to rely on another validator's conclusion. If `dispatching-agents/local.md` exists, pick every validator, compliance candidates included, with `fleet-pick --validator-of <retained finder row> --json --wave <id>`, dispatching the returned wrapper and arguments through its CLI even when the finder ran natively; if it does not exist, use a different model at the same tier or one step cheaper, preferring the same family when it offers another model. A different row, account, or effort of the finder's model does not provide independent validation. Do not add `--family` to `--validator-of`; the configured mapping owns that choice. If a native harness cannot run the mapped model, record a coverage gap under step 6; do not reuse the finder's model. Route mathematical candidates to a math-capable validator. Brief each validator with `review-run brief <run-dir> --lane <candidate-id> --type validator --skill audit-changes --candidate <verbatim-candidate-file>`, using one exact candidate section from the original finder output and repeating the same `--source` arguments used for finders. Add the applicable raw rule files for that lane. Preserve the complete finder output separately; normalization and deduplication are routing bookkeeping only. The snapshot supplies code context. Do not add a rewritten candidate, surrounding-code paraphrase, or other context. `review-run` saves the candidate input in `lanes/<lane>.inputs/` and records its copied path and hash in `lanes/<lane>.receipt.json`. Save each CLI validator pick as `<run-dir>/lanes/<candidate-id>.pick.json` and dispatch it with `review-run run-lane <run-dir> --lane <candidate-id> --pick <run-dir>/lanes/<candidate-id>.pick.json`, adding `--yolo` only when this session bypasses permissions. Run `review-run verify-brief <run-dir> --lane <candidate-id>` after the worker returns and before counting its result. Each validator starts in a fresh context with no inherited conversation, receives only its generated prompt as dispatch input, and may inspect repository evidence required to validate the candidate.
+Validate every unique candidate in a fresh, independent agent context.
+Keep each validator blind to the other validators' conclusions.
+If `dispatching-agents/local.md` exists, pick every validator, including those for compliance candidates, with `fleet-pick --validator-of <retained finder row> --json --wave <id>`.
+Pass `--author-family <family>` for each known pending code author family.
+The picker uses the mapped cross-family validator when the authorship rules allow it.
+When those rules exclude the mapping, the picker looks for another model in the finder's family.
+Dispatch the returned wrapper and arguments through its CLI even when the finder ran natively.
+Without the local binding, choose a different model at the same tier or one step cheaper, preferring the finder's family among eligible models.
+Exclude pending code author families in either case.
+Different accounts or efforts of the same model count as one model.
+Leave the family choice to the picker when using `--validator-of`.
+If no eligible validator can run, record a coverage gap under step 6.
+Route mathematical candidates to a math-capable validator.
+Brief each validator with `review-run brief <run-dir> --lane <candidate-id> --type validator --skill audit-changes --candidate <verbatim-candidate-file>`, using one exact candidate section from the original finder output and repeating the same `--source` arguments used for finders.
+Add the applicable raw rule files for that lane.
+Preserve the complete finder output separately; normalization and deduplication are routing bookkeeping only.
+The snapshot supplies code context.
+Do not add a rewritten candidate, surrounding-code paraphrase, or other context.
+`review-run` saves the candidate input in `lanes/<lane>.inputs/` and records its copied path and hash in `lanes/<lane>.receipt.json`.
+Save each CLI validator pick as `<run-dir>/lanes/<candidate-id>.pick.json` and dispatch it with `review-run run-lane <run-dir> --lane <candidate-id> --pick <run-dir>/lanes/<candidate-id>.pick.json`, adding `--yolo` only when this session bypasses permissions.
+Run `review-run verify-brief <run-dir> --lane <candidate-id>` after the worker returns and before counting its result.
+Each validator starts in a fresh context and receives only its generated prompt.
+It may inspect repository evidence required to validate the candidate.
 
 Each validator returns exactly one disposition, `confirm`, `reject` or `needs-context`, with a reason and a severity. Initialize `<run-dir>/validations.json` to `[]` even when the finders returned no candidates, then record every disposition in that JSON list as an object with the keys `candidate`, `lane`, `disposition` and `severity`, using the validator's severity; `should-stop` reads that file. Treat `needs-context` as unconfirmed, exclude it from findings, and log it with `review-run log <run-dir> gap <text>` so it appears in the coverage gaps.
 
