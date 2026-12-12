@@ -16,6 +16,11 @@ edits, deletion, blank-line changes, and uncertain matching. Style checks still 
 Review content and intent separately. Sentence candidates are heuristic,
 including abbreviation errors.
 
+Use --word-list PATH for a Markdown bullet list of words or phrases to review in
+prose, and --pr-template PATH for a PR body length warning against its template.
+The length warning fires above twice the larger of the template's nonblank line
+count and three lines per section (at least one section).
+
 The final line is clean, findings, or incomplete. Findings exit 0 and require
 correction or a specific recorded review disposition before validation is complete.
 Incomplete checks exit 2 (unreadable inputs, missing baseline or parser, or an
@@ -114,13 +119,13 @@ def check_closer(lines):
         return [(i + 1, "closer", "contains '%s'" % hit)] if hit else []
     return []
 
-def check_keywords(lines):
+def check_keywords(lines, words=()):
     text, starts = masked_text(lines)
     # \s+ between words matches a line-wrapped or multi-spaced phrase too
     patterns = [(kind, re.compile(r"\b(?:%s)\b" % "|".join(
                 r"\s+".join(re.escape(p) for p in w.split())
                 for w in sorted(words, key=len, reverse=True)), re.IGNORECASE))
-                for kind, words in CATEGORIES]
+                for kind, words in CATEGORIES + ([("jargon", words)] if words else [])]
     found, claimed = [], []
     for kind, pat in patterns:
         for m in pat.finditer(text):
@@ -131,6 +136,17 @@ def check_keywords(lines):
             ln = bisect.bisect_right(starts, a)
             found.append((ln, kind, m.group(0)))
     return found
+
+def check_pr_length(lines, template):
+    count = lambda rows: sum(bool(line.strip()) for line in rows)
+    template_lines = re.sub(r'<!--.*?-->', '', template, flags=re.DOTALL).splitlines()
+    sections = sum(bool(re.match(r'^#{1,6}\s', line)) for line in template_lines)
+    budget = max(count(template_lines), 3 * max(1, sections))
+    length = count(lines)
+    if length > 2 * budget:
+        return [(1, 'pr-length', '%d nonblank lines; template budget %d; review what the reader needs' % (length, budget))]
+    return []
+
 
 # house rule: run Harper's grammar pass when the binary is available (check: harper)
 def run_harper(path, ignore, dialect):
@@ -147,10 +163,12 @@ def run_harper(path, ignore, dialect):
              for m in [re.match(r"^[^:]*:(\d+):\d+:\s*(.*)$", line)] if m
              and not (m.group(1) == "1" and "SentenceCapitalization" in m.group(2))]
     return list(dict.fromkeys(found))
-def process(label, text, real_path, max_words, harper_ok, ignore, dialect):
+def process(label, text, real_path, max_words, harper_ok, ignore, dialect, words=(), template=None):
     lines = text.splitlines()
     findings = (check_non_ascii(lines) + check_trailer(lines) + check_long_sentence(lines, max_words)
-                + check_preamble(lines) + check_closer(lines) + check_keywords(lines))
+                + check_preamble(lines) + check_closer(lines) + check_keywords(lines, words))
+    if template is not None:
+        findings += check_pr_length(lines, template)
     if harper_ok:
         path = real_path
         if path is None:
@@ -329,6 +347,8 @@ def main():
     ap.add_argument("files", nargs="*", default=["-"])
     ap.add_argument("--max-words", type=int, default=25)
     ap.add_argument("--spelling", action="store_true")
+    ap.add_argument('--word-list', help='Markdown bullet list of words or phrases to review in prose.')
+    ap.add_argument('--pr-template', help='PR template to compare with the body for a length warning.')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--new', action='store_true', help='Check a new file or message draft in full.')
     mode.add_argument('--baseline', help='Exact pre-edit snapshot; requires one revised input.')
@@ -336,6 +356,13 @@ def main():
     args.files = args.files or ['-']
     if args.baseline and len(args.files) != 1:
         print('baseline comparisons require exactly one input', file=sys.stderr)
+        print('incomplete')
+        return 2
+    try:
+        words = re.findall(r'^\s*[-*+]\s+(.+?)\s*$', read_document(args.word_list), re.MULTILINE) if args.word_list else ()
+        template = read_document(args.pr_template) if args.pr_template else None
+    except (OSError, UnicodeError) as exc:
+        print('incomplete: %s' % exc, file=sys.stderr)
         print('incomplete')
         return 2
     harper_ok = shutil.which("harper-cli") is not None
@@ -350,7 +377,7 @@ def main():
         label = '<stdin>' if path == '-' else path
         try:
             text = sys.stdin.read() if path == '-' else read_document(path)
-            all_findings += process(label, text, real_path, args.max_words, harper_ok, ignore, dialect)
+            all_findings += process(label, text, real_path, args.max_words, harper_ok, ignore, dialect, words, template)
             if path != '-' and not (args.new or args.baseline):
                 raise ValueError('layout validation did not run: supply --baseline for an edit or --new for a new file or draft')
             before = read_document(args.baseline) if args.baseline else None

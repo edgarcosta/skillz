@@ -9,6 +9,23 @@ This shapes text another person will read on their own, without you there to exp
 
 Short is not the goal. Cut the story of how you got here; keep every fact the reader needs to act, including the fix, the condition it depends on, and any real uncertainty. Under a length limit, cut background and the example before the one clause that says why the fix or the method works. Use only facts you were given or verified. Treat a suggested cause as a lead to check, and verify it before stating it as the cause. When you shorten or reword a claim, keep it exactly as strong as its source: every condition and its scope, "a" or "the", "should fix" or "fixes". Add "only", "precisely" or "therefore" only where the source supports them. A path, a line number, an error string, or a test result you did not see is a guess: label it as one or leave it out.
 
+## For a pull request
+
+Before filling the template, write the problem in two sentences: first, what fails and what it costs the reader; second, a verified number or symptom that shows the cost.
+Build the body from these sentences, following the repository's rules for its remaining content.
+A concrete observation is a number or symptom the reader cares about, rather than the command, process id, or path used to measure it.
+Use the facts you have; a missing measurement is no reason to invent one.
+
+Default to one to three source lines per template section, with one sentence per line.
+A longer section earns its lines only with facts the reader would otherwise miss when deciding what to do.
+Cut details already visible in the diff or checks.
+
+Read `local.md` when present for the intended reader, vocabulary, and a model opening.
+For the final checker pass, supply `--word-list PATH` for a local or repository Markdown bullet list of words or phrases to review.
+Supply `--pr-template PATH` when checking a PR body against its template.
+These add `jargon` and `pr-length` findings for review; the existing exit codes and disposition requirement still apply.
+The length warning compares nonblank source lines and fires above twice the larger of the template's length and three lines per section.
+
 ## Before the first Markdown edit
 
 For an existing file, capture its exact pre-edit bytes in excluded worktree scratch, including changes already present at task start.
@@ -41,12 +58,17 @@ Organise the text around what was asked. In a pull request or issue thread, read
 
 ## 3. Specific over general
 
-Use the most specific verified details you have: names, dates, quantities, commands, versions, exact error text. When you do not know something, say what you checked and what you did not.
+Use the most specific verified details the reader needs: names, dates, quantities, versions, or exact error text.
+Include a command when the reader needs to run or inspect it.
+When you do not know something, say what you checked and what you did not.
 
 Weak: "Fails sometimes under load."
 Better: "Fails about 1 run in 5 at worker.py:212 with RuntimeError: dictionary changed size during iteration. Reproduced with pytest -n 8 tests/test_pool.py."
 
-Use the words your reader already uses. A name you coined while working (an option letter, a phase name, a nickname for a bug) becomes a description of the thing. Introduce a new name or abbreviation only when the text refers to it repeatedly, and define it where it first appears.
+Name things as the reader does, including when an established codebase term differs from the reader's words.
+Describe the thing in familiar words; keep an exact code name when the reader needs it to find or use the thing.
+A name you coined while working (an option letter, a phase name, a nickname for a bug) becomes a description of the thing.
+Introduce a new name or abbreviation only when the text refers to it repeatedly, and define it where it first appears.
 
 Weak: "With the T2 bound the sweep finishes."
 Better: "With the sharper conductor bound, the search over all genus 2 curves finishes in a day."
