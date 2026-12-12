@@ -1,13 +1,12 @@
-This is a code audit. In addition to the fields above, every candidate carries:
+Apply only the supplied raw rules from the reviewed repository and check their path scope.
+For each candidate, name the changed location and the hunk or PR claim that causes the problem.
+Give the demonstrated consequence and a validation recipe.
+For a rule finding, give the exact citation and why its scope covers the changed location.
 
-- changed location: the file and line in the patch that introduces the defect;
-- diff causality: why this hunk, not surrounding code, causes it;
-- severity, on this scale: high means security, data loss or corruption, or a wrong result; medium means incorrect behaviour on a reachable input the change did not intend, with bounded impact; low means correct but misleading or fragile. An instruction finding takes the severity of the consequence its rule states, and medium when the rule states none;
-- for an instruction finding: the exact rule citation, the rule's path scope, and why it applies at the changed location.
-
-Beyond the shared rejects, do not raise:
-
-- pre-existing defects and findings outside changed behaviour;
-- missing tests or documentation without a demonstrated defect, unless a rule handed to you requires them;
-- issues ordinary tooling would settle, unless the finding identifies the concrete resulting behaviour;
-- intended behaviour merely because it differs from the previous implementation.
+The diff-first lens may report maintenance cost from added dead code or from work spent on existing dead code.
+Use the diff-first lens's claim checks for inaccurate factual claims and for a PR whose problem is unclear.
+Return the claim checks and thread comparisons requested by their lenses separately from candidates.
+Audit findings cover defects and supported rule violations.
+Leave PR-body edits, missing template items, pre-existing defects, and intended behaviour outside the findings.
+Raise missing tests or documentation only for a demonstrated defect or a supplied rule.
+Raise a tooling issue only when you can name the resulting behaviour.

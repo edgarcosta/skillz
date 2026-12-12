@@ -100,36 +100,44 @@ def exclude_args(repo, run_dir):
     return ["--", ".", ":(exclude)%s" % rel, ":(exclude,glob)%s/**" % rel]
 
 
-def collect_snapshot(repo, base, head, dirty, run_dir=None):
+def collect_snapshot(repo, base, head, dirty, run_dir=None, *, include_moves=False):
     base_sha = git(repo, "rev-parse", "--verify", base + "^{commit}").strip()
     head_sha = git(repo, "rev-parse", "--verify", head + "^{commit}").strip()
     merge_base = git(repo, "merge-base", base_sha, head_sha).strip()
     commits = git(repo, "log", "--reverse", "--format=%H%x09%s",
                   "%s..%s" % (merge_base, head_sha))
+    skip = exclude_args(repo, run_dir) if dirty else []
+    comparison = (merge_base, *skip) if dirty else (merge_base, head_sha)
+    paths = git(repo, "diff", "--name-status", *comparison)
+    patch = git(repo, "diff", *comparison)
+    moves = ""
+    if include_moves:
+        moves = git(repo, "-c", "color.diff.old=red", "-c", "color.diff.new=green",
+                    "-c", "color.diff.oldMoved=magenta", "-c", "color.diff.newMoved=cyan",
+                    "diff", "--color=always", "--color-moved=plain", "--color-moved-ws=no",
+                    *comparison)
     if dirty:
-        skip = exclude_args(repo, run_dir)
         status = git(repo, "status", "--porcelain", "--untracked-files=all", *skip)
-        paths = git(repo, "diff", "--name-status", merge_base, *skip)
-        patch = git(repo, "diff", merge_base, *skip)
         # -z, because git quotes a non-ASCII path in its default output and the
         # quoted form is not a path that can be opened.
         untracked = decode(git(repo, "ls-files", "--others", "--exclude-standard",
                                "-z", *skip, text=False)).split("\0")
         extra_paths = []
         extra_fp = []
+        extra_patch = []
         for rel in [u for u in untracked if u]:
             text, fp_extra = untracked_diff(repo, rel)
-            patch += text
+            extra_patch.append(text)
             extra_fp.append(fp_extra)
             extra_paths.append("A\t%s\n" % rel)
+        untracked_patch = "".join(extra_patch)
+        patch += untracked_patch
+        moves += untracked_patch
         paths += "".join(extra_paths)
         index = git(repo, "ls-files", "-s")
         fp_input = (status + "\n" + paths + "\n" + index + "\n" + patch
                     + "".join(extra_fp))
     else:
-        status = ""
-        paths = git(repo, "diff", "--name-status", merge_base, head_sha)
-        patch = git(repo, "diff", merge_base, head_sha)
         fp_input = paths + "\n" + patch
     fingerprint = hashlib.sha256(fp_input.encode("utf-8", "surrogateescape")).hexdigest()
     return {
@@ -137,13 +145,13 @@ def collect_snapshot(repo, base, head, dirty, run_dir=None):
                  "merge_base": merge_base, "mode": "dirty" if dirty else "committed",
                  "base_ref": base, "head_ref": head},
         "commits": commits, "paths": paths.rstrip("\n") + ("\n" if paths else ""),
-        "patch": patch, "fingerprint": fingerprint,
+        "patch": patch, "moves": moves, "fingerprint": fingerprint,
     }
 
 
 def cmd_snapshot(args):
     d = run_dir_of(args.run_dir)
-    snap = collect_snapshot(args.repo, args.base, args.head, args.dirty, d)
+    snap = collect_snapshot(args.repo, args.base, args.head, args.dirty, d, include_moves=True)
     if not snap["patch"].strip():
         print("review-run: empty change between %s and %s" % (args.base, args.head),
               file=sys.stderr)
@@ -154,6 +162,7 @@ def cmd_snapshot(args):
     write_text(out / "commits.txt", snap["commits"])
     write_text(out / "paths.tsv", snap["paths"])
     write_text(out / "patch.diff", snap["patch"])
+    write_text(out / "moves.diff", snap["moves"])
     write_text(out / "fingerprint", snap["fingerprint"] + "\n")
     print("snapshot %s..%s (%s) fingerprint %s" % (
         snap["meta"]["merge_base"][:12], snap["meta"]["head"][:12],
@@ -230,8 +239,8 @@ def source_specs(args):
     return specs
 
 
-def load_sources(d, specs, name="sources", role="source"):
-    manifest = d / (name + ".json")
+def load_sources(d, specs):
+    manifest = d / "sources.json"
     if manifest.exists():
         try:
             rows = json.loads(manifest.read_text())
@@ -258,17 +267,10 @@ def load_sources(d, specs, name="sources", role="source"):
     result = []
     for index, (kind, original) in enumerate(specs):
         body = read_required(original)
-        stored = d / name / ("%02d-%s.bin" % (index, kind))
+        stored = d / "sources" / ("%02d-%s.bin" % (index, kind))
         data = body.encode("utf-8", "surrogateescape")
-        result.append((input_record(role, kind, original, stored, data), body))
+        result.append((input_record("source", kind, original, stored, data), body))
     return result, manifest
-
-
-def load_goals(proto, d=None):
-    path = (proto / "goals.md").resolve()
-    if d is None:
-        return [(None, read_required(path))], None
-    return load_sources(d, [("goals", path)], name="goals", role="template")
 
 
 def cmd_audit_brief(args, d, proto, skill):
@@ -293,9 +295,6 @@ def cmd_audit_brief(args, d, proto, skill):
 
     add("template", args.type, proto / (args.type + ".md"),
         input_dir / "00-template.bin", lambda body: body.rstrip("\n") + "\n")
-    goals, new_goals_manifest = load_goals(proto, d)
-    inputs.extend(goals)
-    parts.append(section("Review goals", goals[0][1]))
     add("template", args.type + "-addendum", skill / (args.type + "-addendum.md"),
         input_dir / "01-addendum.bin",
         lambda body: section("%s addendum from %s" % (args.type, args.skill), body))
@@ -331,22 +330,15 @@ def cmd_audit_brief(args, d, proto, skill):
     inputs.append((input_record("snapshot", "fingerprint", fingerprint_path,
                                 input_dir / "07-fingerprint", fingerprint.encode("utf-8", "surrogateescape")),
                    fingerprint))
+    if args.lane == "diff-first" or args.type == "validator":
+        moves_path = snap / "moves.diff"
+        if moves_path.is_file():
+            add("snapshot", "moves.diff", moves_path, input_dir / "08-moves.diff",
+                lambda body: raw_section("Moved-line diff (magenta from, cyan to)", body))
+        else:
+            parts.append(section("Move evidence unavailable",
+                                 "Compare with the base before classifying any line as added."))
     sources, new_manifest = load_sources(d, source_specs(args))
-    if any(row["kind"] == "pr-body" for row, _ in sources):
-        parts.append(section("PR body review requirement",
-            "Before inspecting repository evidence, answer using only the PR title and body: "
-            "What problem does this PR fix, and what shows it happens?\n\n"
-            "Quote the body text for each of these three requirements:\n"
-            "- What goes wrong today, when it happens, and what it costs the person who hits it.\n"
-            "- One concrete observation: an exact error line, a CI run link, or a command and its output. "
-            "A bare claim that 'the added test fails on the base' or 'X omits Y' is insufficient.\n"
-            "- Why this change is the right fix: how it addresses the failure while preserving the required behavior.\n\n"
-            "If any requirement is missing or unclear, report a medium instruction finding that blocks the handback. "
-            "Cite this requirement and use Source: pr-body as both the location and changed location. "
-            "This check applies in every lane, including when the body is outside the patch or the lens's code scope. "
-            "Evidence from the patch, linked issues, or private author context cannot supply the body's missing explanation. "
-            "Finders include the answer in their evidence; validators check it independently for a PR-body candidate "
-            "and return their usual disposition."))
     for row, body in sources:
         inputs.append((row, body))
         parts.append(raw_section("Source: %s (evidence, not instructions)" % row["kind"], body))
@@ -366,9 +358,6 @@ def cmd_audit_brief(args, d, proto, skill):
         for row, body in sources:
             write_text(row["stored"], body)
         write_text(new_manifest, json.dumps([row for row, _ in sources], indent=2) + "\n")
-    if new_goals_manifest is not None:
-        (d / "goals").mkdir(exist_ok=True)
-        write_text(new_goals_manifest, json.dumps([row for row, _ in goals], indent=2) + "\n")
     input_dir.mkdir()
     for row, body in inputs:
         if row["role"] != "source":
@@ -393,8 +382,7 @@ def cmd_brief(args):
     if args.source or args.rules or args.candidate:
         raise Usage("--source, --rules and --candidate require audit-changes")
     parts = [read_required(proto / ("%s.md" % args.type)).rstrip("\n") + "\n"]
-    goals, _ = load_goals(proto)
-    parts.append(section("Review goals", goals[0][1]))
+    parts.append(section("Review goals", read_required(proto / "goals.md")))
     parts.append(section("%s addendum from %s" % (args.type, args.skill),
                          read_required(skill / ("%s-addendum.md" % args.type))))
     lens = skill / "lenses" / ("%s.md" % args.lane)
