@@ -19,6 +19,11 @@ A separate issue may list concrete deletions of existing code.
 - Compare the number and types of returned values across public overloads and early returns.
 - Read new errors as a caller who uses different variable names would.
 - When a refactor claims unchanged behaviour, tabulate the effective option values before and after, through stored tuples and retries.
+- When a PR body claims "no behaviour change", trace the call chain from a public entry point.
+  Quote any stored value the claim depends on beside the line that reads it.
+  Compare the output of one public example on base and head and ask for that example as a regression test.
+- When a PR adds a rule to a document, check it against two or three existing functions or callers it covers.
+  Report wording that would flag correct code.
 - Report known in-scope defects even if the PR lists them as limitations.
 - Check release-note edits against the last release and leave already correct notes alone.
 - Check a performance claim with its runnable workload and name the missing evidence when the workload code is unavailable.

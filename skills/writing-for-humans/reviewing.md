@@ -12,7 +12,11 @@ A review is one summary plus inline comments. Evidence and fixes go in the inlin
 
 - First line of the summary: the verdict and its one reason. "Request changes: is_squarefree(0) returns True where the old code raised." Something the author got right (rule 6) follows the verdict on the same line, never before it.
 - Then, only the parts that exist: blocking items, one line each pointing at its inline comment; non-blocking items (nits, questions) labelled as such; what was checked and only that (ran the tests, tried the reproduction, or read the diff), and what was not.
-- Each inline comment is one finding: the problem, the fix if there is one, then one word for severity: blocking, nit, or question.
+- Each inline comment covers one finding and states the problem.
+  Address the author as a colleague.
+  Offer a fix, a better approach (with a short sketch if it helps), or a test with its input and expected result.
+  If you have no useful suggestion, say what you checked and what remains unclear.
+  End with the reviewer's severity label (blocking, nit, or question).
 - Last line of the summary (rule 7): the action that gets it approved, when the reviewer set one; when approving, the evidence approved on.
 - A small unrelated change already in the diff gets one bullet marked unrelated. A problem outside the diff with no issue yet gets one line, so the author knows it was seen.
 
