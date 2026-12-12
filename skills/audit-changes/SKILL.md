@@ -96,6 +96,7 @@ For a failed dispatch, first run the dispatching-agents retry step.
 If it returns a new pick, dispatch that pick before deciding whether the lane has a coverage gap.
 A dispatch still failed after that step, or picker exit 3 or 5, is a coverage gap.
 Log it with `review-run log <run-dir> gap <lane>: <command and its output>`, continue with the remaining lanes, and never retry, reroute, or substitute a different venue, account, vendor or model, even when the failure looks transient.
+If `fleet-pick --retry` reports a cyber-filter refusal, name OpenAI's cyber filter in both the logged gap and the final report.
 The run stops early only when every finder lane failed, in which case report that and the gaps rather than an empty findings list.
 If no subagent mechanism exists or current policy forbids delegation, do not substitute a solo audit: explain that independent finding and validation cannot be performed honestly, then ask how to proceed.
 
