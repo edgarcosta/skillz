@@ -9,8 +9,10 @@ Checkout checks fetch the remote's current default branch into FETCH_HEAD.
 They leave the checkout's branch and files unchanged.
 
 Output: one line per item, ending in its state and key=value fields.
-CI: passed, failed, pending, or none. Failed CI is a checked result, not an error.
-Exit 0: all items checked; 1: at least one cannot-check result; 2: bad arguments.
+CI: passed, failed, pending, none, or unreadable.
+Failed CI is a checked result.
+Exit 0: all items checked; 1: at least one item could not be fully checked; 2: bad arguments.
+Unreadable CI keeps the PR details and includes the reason.
 """
 
 import argparse
@@ -185,12 +187,19 @@ def pr_state(repo, selector, by_branch=False):
     else:
         row = github_item(repo, "pulls", selector)
     if row is None:
-        return "absent"
+        return "absent", False
     state = "merged" if row["merged_at"] else row["state"]
     if state not in ("open", "closed", "merged"):
         raise CheckError("unrecognized PR state")
     head = sha(row["head"]["sha"])
-    return "%s url=%s head=%s ci=%s" % (state, row["html_url"], head, ci_result(repo, row["number"], head))
+    result = "%s url=%s head=%s number=%s" % (state, row["html_url"], head, row["number"])
+    if state == "merged":
+        result += " merge=" + sha(row["merge_commit_sha"])
+    try:
+        ci = ci_result(repo, row["number"], head)
+    except CheckError as error:
+        return result + " ci=unreadable reason=" + json.dumps(str(error)), True
+    return result + " ci=" + ci, False
 
 
 def issue_state(repo, selector, by_title=False):
@@ -275,7 +284,8 @@ def main():
             elif kind == "pr_files":
                 result = json.dumps(matching_prs(first, files=[second], since=args.since))
             elif kind.startswith("pr"):
-                result = pr_state(first, second, by_branch=kind == "pr_branch")
+                result, incomplete = pr_state(first, second, by_branch=kind == "pr_branch")
+                failed |= incomplete
             else:
                 result = issue_state(first, second, by_title=kind == "issue_title")
         except (CheckError, ValueError, KeyError, TypeError, AttributeError) as error:
