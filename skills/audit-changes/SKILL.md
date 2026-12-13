@@ -156,7 +156,7 @@ For each finding include:
 
 Use links containing the full commit SHA when the changed code exists on a GitHub remote. Use local `path:line` references for unpushed or uncommitted changes. If no candidate is confirmed, state that no confirmed issues were found. State an empty compliance result as no violations of the checked rules found, a result about those rules rather than about the change. A gap the ledger records for compliance-1 or compliance-2 makes the audit not clean, whatever the other lanes found: open the summary by saying that the audit is not clean because that compliance check did not run, and name the rule files it would have checked.
 
-Summarize the thread finder's request comparisons even when none yielded a candidate.
+Summarize the correctness lens's behaviour comparisons and the thread finder's request comparisons even when none yielded a candidate.
 List material coverage gaps from the ledger, including unavailable context, failed lenses, and `needs-context` candidates.
 When fast-fail stopped the run, list correctness as "ran at mid tier, not cleared at top tier".
 When step 4 applies, list math-finder as "skipped by fast-fail".

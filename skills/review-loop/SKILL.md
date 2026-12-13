@@ -24,7 +24,15 @@ Paths below are relative to the skills root, the directory that contains this sk
 
 Resolve the target and its base exactly as audit-changes step 1 does; that skill owns target resolution and the snapshot. Then run `review-run new loop`, which prints the run id and creates `docs/superpowers/review-runs/<id>`. That id is the loop's wave id for every pick, and its `ledger.tsv` is the loop's record. Each round's audit mints its own run directory; this one is the loop's and outlives them.
 
-Round 1 starts once the pull request body exists, because the scope comes from it. Use the live body of an open pull request; for a change not yet opened, write the body now to a scratch file in the worktree, under the repository's pull request rules. Every round's audit takes it as `--source pr-body=<file>` (audit-changes step 2), and the triage judge reads it beside the findings.
+Round 1 needs the pull request body because the scope comes from it.
+For an open pull request, use the live body.
+If the pull request has yet to open, write the body to a scratch file in the worktree under the repository's pull request rules.
+Every round's audit takes it as `--source pr-body=<file>` (audit-changes step 2), and the triage judge reads it beside the findings.
+
+For user documentation, start from the base text.
+Edit only sentences the change makes false and add only facts users need for the change.
+Get the user's approval of the exact before and after text before review, including for later edits proposed during a round.
+Reviewers flag errors in the approved text and leave additions, deletions, and rewrites for the user to approve.
 
 ## 2. Each round
 
@@ -43,6 +51,10 @@ An in-scope behaviour finding earns a fix when a realistic trigger in the docume
 - triggers that need a hostile or unusual actor on the maintainer's own machine, or inputs the pipeline never produces; these are declined;
 - lines of code and test fixture added, new branches, engine- or platform-specific paths;
 - prose added to READMEs and commit messages.
+
+A behaviour concern without a reproducible failure or a measurement that supports it is report-only.
+Record it as a DECLINE, with at most a limitation line or a question for the user.
+If a fixer receives such an item as FIX or SIMPLIFY, return the concern and leave the behaviour as it stands.
 
 Preference order: decline with a reason; a one-line comment or README sentence stating the limit; the smallest code change; anything bigger only when the harm is real and likely.
 
