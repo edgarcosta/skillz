@@ -39,7 +39,7 @@ Reviewers flag errors in the approved text and leave additions, deletions, and r
 1. Run a new audit-changes pass over the whole change. The base is fixed for the loop and the head moves with each fix pass, so a round snapshots the current head against that base and audits all of it, including code outside the last fixes, because cross-file interactions surface there. Narrowing a later round to the lines the last fix pass touched is not an option. Each audit run shares its frozen source copies and applicable rule files across lanes; a later round captures current source text again.
 2. Keep earlier declines and rulings in the loop ledger for orchestrator triage. They do not enter later finder or validator prompts; fresh reviewers make independent judgments on the current snapshot.
 3. Triage every confirmed finding, and the fixes earlier rounds already made along with them. Keep earlier fixes within this run; undo or simplify one only when the triage verdict cites a new, validated finding that earns a fix under section 3, Scope, then proportionality.
-4. Give the fixer only the FIX and SIMPLIFY items, in the shape triage named. Record each DECLINE with `review-run log <run-dir> limit <finding> / <one-line reason>`.
+4. Give the fixer only the FIX and SIMPLIFY items, in the shape triage named, with the crash paragraph of `review-protocol/finder.md` copied into its brief. Record each DECLINE with `review-run log <run-dir> limit <finding> / <one-line reason>`.
 5. Decide whether the loop stops.
 
 ## 3. Scope, then proportionality

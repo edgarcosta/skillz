@@ -35,7 +35,7 @@ The runner freezes that file and checks its hash after the worker returns.
 
 A lane counts only when `run-lane` exits 0: the worker exited 0, its result is non-empty, and its prompt still matches. Results are `lanes/<name>.result.md`, diagnostics are `lanes/<name>.stderr` (including stdout on failure), and `lanes/<name>.exit` records the completion status. Codex stdout is retained separately as `lanes/<name>.stdout`. Exit 1 means an incomplete lane or an integrity failure; apply the calling skill's failure policy. Exit 2 means bad input. A non-empty reply can still be bookkeeping; the caller checks its content before counting it as a review. Native callers continue to use `dispatch` and the harness lifecycle.
 
-When `fleet-pick --retry` reports that OpenAI's cyber filter refused an audit lane, record that cause in the lane's coverage gap with `review-run log <run-dir> gap <text>`.
+When `fleet-pick --retry` exits 4 because OpenAI's cyber filter refused an audit lane, record that cause in the lane's coverage gap with `review-run log <run-dir> gap <text>`.
 
 `--context` and `--doc` remain available to callers such as harden-plan. Audit callers use the declared source, rule, and candidate inputs instead.
 
