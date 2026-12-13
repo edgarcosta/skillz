@@ -710,7 +710,7 @@ def build_parser():
     rl.add_argument("--pick", required=True, help="saved fleet-pick JSON")
     rl.add_argument("--task-file", help="task for a judge or document reviewer without an audit receipt")
     rl.add_argument("--yolo", action="store_true", help="inherit this session's permission bypass")
-    rl.add_argument("--timeout", type=float, default=1800, help="worker deadline in seconds")
+    rl.add_argument("--timeout", type=float, default=5400, help="worker deadline in seconds")
     rl.set_defaults(fn=cmd_run_lane)
     lg = sub.add_parser("log", help="append a ledger line")
     lg.add_argument("run_dir"); lg.add_argument("kind"); lg.add_argument("text", nargs="+")

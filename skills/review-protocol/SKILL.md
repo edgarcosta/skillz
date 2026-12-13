@@ -25,7 +25,13 @@ Each lane receipt at `lanes/<lane>.receipt.json` records input hashes and copied
 
 For audit prompts, `--context` and `--doc` are rejected. Finders reject `--candidate`; validators require it. `verify-brief <run-dir> --lane <name>` checks copied inputs and the prompt against the lane receipt. Exit 1 from `verify-brief` or `dispatch` means integrity verification failed: discard the lane result and log a coverage gap. Exit 2 from `brief` means an input is missing or invalid. `dispatch <run-dir> --lane <name>` verifies the prompt and prints a fixed, short instruction to read and follow the complete prompt at its absolute path. That generated instruction is the entire worker task. Dispatch it unchanged; prompt contents and extra context do not belong in argv or a wrapper. Each finder and validator starts in a fresh context with no inherited conversation and may inspect repository evidence required by its lens. Verify after the worker returns and before counting its result. Local hashes prove recorded bytes and assembly integrity; they do not prove remote authenticity or describe other harness context.
 
-CLI callers save the picker's JSON, then run `run-lane <run-dir> --lane <name> --pick <pick-file>`. The runner parses the pick's arguments, uses the selected wrapper's command shape, closes stdin, and enforces a 30-minute deadline. Add `--yolo` only when the parent session bypasses permissions; `--timeout <seconds>` changes the deadline. Audit lanes use their verified prompt and receipt. Document reviewers and judges pass `--task-file <file>` for a completed task file; the runner freezes that file and checks its hash after return.
+CLI callers save the picker's JSON, then run `run-lane <run-dir> --lane <name> --pick <pick-file>`.
+The runner parses the pick's arguments, uses the selected wrapper's command shape, closes stdin, and stops the worker after 90 minutes by default.
+Use `--timeout <seconds>` to set a different deadline.
+Add `--yolo` only when the parent session bypasses permissions.
+Audit lanes use their verified prompt and receipt.
+Document reviewers and judges pass `--task-file <file>` for a completed task file.
+The runner freezes that file and checks its hash after the worker returns.
 
 A lane counts only when `run-lane` exits 0: the worker exited 0, its result is non-empty, and its prompt still matches. Results are `lanes/<name>.result.md`, diagnostics are `lanes/<name>.stderr` (including stdout on failure), and `lanes/<name>.exit` records the completion status. Codex stdout is retained separately as `lanes/<name>.stdout`. Exit 1 means an incomplete lane or an integrity failure; apply the calling skill's failure policy. Exit 2 means bad input. A non-empty reply can still be bookkeeping; the caller checks its content before counting it as a review. Native callers continue to use `dispatch` and the harness lifecycle.
 
