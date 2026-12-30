@@ -401,7 +401,9 @@ class FinishedCardsTest(unittest.TestCase):
             },
         }
         for status in ("open", "done"):
-            step.update(status=status, answer="Confirmed B")
+            step["status"] = status
+            if status == "done":
+                step["answer"] = "Confirmed B"
             for markdown in (False, True):
                 with self.subTest(status=status, markdown=markdown):
                     output = self.render(step, markdown)
@@ -433,7 +435,9 @@ class FinishedCardsTest(unittest.TestCase):
             "options": [{"id": "A", "label": "First path"}, {"id": "B", "label": "Second path"}],
         }
         for status in ("open", "done"):
-            step.update(status=status, answer="Confirmed B")
+            step["status"] = status
+            if status == "done":
+                step["answer"] = "Confirmed B"
             for recommendation, option, detail in [
                 ("B", "B", False), ("Use B", "B", False),
                 ("B: Keep the bounded search.", "B", True),
@@ -475,7 +479,9 @@ class FinishedCardsTest(unittest.TestCase):
             },
         }
         for status in ("open", "done"):
-            step.update(status=status, answer="Confirmed C")
+            step["status"] = status
+            if status == "done":
+                step["answer"] = "Confirmed C"
             for stored in (False, True):
                 if stored:
                     step["jury"]["support"] = [
@@ -964,11 +970,11 @@ class WaitingDecisionsTest(unittest.TestCase):
         held = "Not applied (2026-11-29T12:00:00Z): The panel split two to two."
         applied = "Provisional A (2026-11-29T12:00:00Z): Three of four picked A."
         return {
-            "title": "Release tracker", "goal": "Finish release", "now": "Review the optional rulings.",
+            "title": "Release tracker", "goal": "Finish release", "now": "Continue independent work.",
             "updated": "2026-11-29", "after": [], "sessions": [], "done": [], "side_notes": [],
             "steps": [
                 self.card("held", 4, held, waiting=True, priority=2),
-                self.card("review", 2, applied, priority="medium"),
+                self.card("review", 2, applied, priority="high", priority_reason="A release waits for the interface choice."),
                 self.card("settled", 3, applied, status="done", answer="Confirmed A"),
             ],
         }
@@ -989,7 +995,7 @@ class WaitingDecisionsTest(unittest.TestCase):
         result, content = self.render(state, markdown)
         self.assertEqual(result.returncode, 0, result.stderr)
         if markdown:
-            first = content.split("## Needs you\n", 1)[1].split("## After that", 1)[0]
+            first = content.split("## Needs you\n", 1)[1].split("## After that", 1)[0].split("</section>", 1)[0]
             parts = re.split(r"(?m)^(#{3,4} .*)$", first)[1:]
             order, cards = [], {}
             for heading, body in zip(parts[::2], parts[1::2]):
@@ -1010,13 +1016,11 @@ class WaitingDecisionsTest(unittest.TestCase):
         for markdown in (False, True):
             with self.subTest(markdown=markdown):
                 order, cards, now, first = self.open_cards(state, markdown)
-                self.assertEqual(order, ["4", "2"])
-                self.assertEqual(now, "1 decision waiting for your ruling; Review the optional rulings.")
+                self.assertEqual(order, ["4"])
+                self.assertEqual(now, "1 decision waiting for your ruling; Continue independent work.")
                 self.assertIn("Waiting for your ruling", cards["4"])
                 self.assertNotIn("Optional review", cards["4"])
                 self.assertNotIn("ruled option to confirm", cards["4"])
-                self.assertIn("Optional review", cards["2"])
-                self.assertNotIn("Waiting for your ruling", cards["2"])
                 self.assertNotIn('aria-pressed="true"', first)
                 self.assertNotIn("Picked:", first)
 
@@ -1029,11 +1033,11 @@ class WaitingDecisionsTest(unittest.TestCase):
         for markdown in (False, True):
             with self.subTest(markdown=markdown, waiting=2):
                 order, cards, now, _ = self.open_cards(two, markdown)
-                self.assertEqual(order, ["Interface run", "4", "2", "Other steps", "7", "1"])
-                self.assertEqual(now, "2 decisions waiting for your ruling; Review the optional rulings.")
+                self.assertEqual(order, ["Interface run", "4", "Other steps", "7", "1"])
+                self.assertEqual(now, "2 decisions waiting for your ruling; Continue independent work.")
 
         settled = copy.deepcopy(two)
-        settled["now"] = "2 decisions waiting for your ruling; Review the optional rulings."
+        settled["now"] = "2 decisions waiting for your ruling; Continue independent work."
         for step in settled["steps"]:
             if step.get("waiting"):
                 step.update(status="done", answer="Chosen B")
@@ -1043,15 +1047,16 @@ class WaitingDecisionsTest(unittest.TestCase):
         for markdown in (False, True):
             with self.subTest(markdown=markdown, waiting=0):
                 order, _, now, _ = self.open_cards(settled, markdown)
-                self.assertEqual(order, ["Other steps", "1", "Interface run", "2"])
-                self.assertEqual(now, "Review the optional rulings.")
+                self.assertEqual(order, ["1"])
+                self.assertEqual(now, "Continue independent work.")
                 content = self.render(settled, markdown)[1]
+                self.assertRegex(content, r"Why high:(?:</strong>)? A release waits for the interface choice\.")
                 self.assertNotIn("Waiting for your ruling", content)
                 done = content.split("## Done so far" if markdown else '<div id="done-steps">', 1)[1]
                 for value in ("Chosen B", "Not applied", "PICK F: B", "REASON F: Clearer names"):
                     self.assertIn(value, done)
                 order, cards, now, _ = self.open_cards(absent, markdown)
-                self.assertEqual(order, ["2", "4"])
+                self.assertEqual(order, ["4"])
                 self.assertEqual(now, absent["now"])
                 self.assertNotIn("Waiting for your ruling", cards["4"])
                 self.assertNotIn("Optional review", cards["4"])
@@ -1211,9 +1216,14 @@ class ReadbackGateCLI(unittest.TestCase):
         self.render(0)
         result = self.cli("render", "-o", self.output, "--responses", self.db)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.state["steps"][1].update(status="done", answer="Use the local host.")
+        self.state["steps"][1].update(answer="Use the local host.")
+        self.assertIn("mark it done", self.cli("render", "-o", self.output).stderr)
+        self.state["steps"][1].update(status="done", answer="Use the local host.\nThe server can wait.")
+        self.assertIn("needs a one-line answer", self.cli("render", "-o", self.output).stderr)
+        self.state["steps"][1]["answer"] = "Use the local host."
         self.state["steps"][1].pop("seen_pick")
         self.render(0)
+        self.assertIn("<p>Use the local host.</p>", self.output.read_text())
 
     def test_matching_tick_blocks_until_command_is_done(self):
         self.state["steps"][0]["id"] = "response"
@@ -1369,6 +1379,24 @@ class CommandPointerCLI(unittest.TestCase):
         self.state = dict(title="Release tracker", goal="Finish release", now="Push the fix",
                           updated="2026-12-02", steps=[self.step], after=[], sessions=[], done=[], side_notes=[])
         self.env = dict(os.environ)
+        binary = self.work / "bin"
+        binary.mkdir()
+        gh = binary / "gh"
+        gh.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
+                      "data=json.loads(Path(os.environ['POINTER_FIXTURE']).read_text())\n"
+                      "endpoint=sys.argv[2]\n"
+                      "if endpoint.rsplit('/', 1)[-1].isdigit():\n"
+                      "    collection = 'issues' if '/issues/' in endpoint else 'pulls'\n"
+                      "    row = next((row for row in data.get(collection, []) if row['number'] == int(endpoint.rsplit('/', 1)[-1])), None)\n"
+                      "    if row is None: sys.stderr.write('(HTTP 404)'); sys.exit(1)\n"
+                      "    print(json.dumps(row)); sys.exit()\n"
+                      "with open(os.environ['POINTER_FIXTURE']+'.calls', 'a') as log: log.write(endpoint+'\\n')\n"
+                      "rows=data['files'] if '/files?' in endpoint else [row for row in data['pulls'] if row['state'] == ('closed' if 'state=closed' in endpoint else 'open')]\n"
+                      "print(json.dumps([rows] if '--paginate' in sys.argv else rows))\n")
+        gh.chmod(0o755)
+        self.env.update(PATH=str(binary) + os.pathsep + os.environ["PATH"],
+                        POINTER_FIXTURE=str(self.work / "pulls.json"))
+        self.set_pulls([])
 
     def cli(self, action, *args, code=0):
         self.source.write_text(json.dumps(self.state))
@@ -1395,26 +1423,6 @@ class CommandPointerCLI(unittest.TestCase):
         self.step["live"] = dict(checkout=str(self.work), remote="origin", branch="fix/demo",
                                  repo="example/project", head="contributor:fix/demo", files=["fix.py"], remote_sha=None,
                                  base=self.git("rev-parse", "HEAD"))
-        self.pull_rows = []
-        self.pull_files = []
-        binary = self.work / "bin"
-        binary.mkdir()
-        gh = binary / "gh"
-        gh.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
-                      "data=json.loads(Path(os.environ['POINTER_FIXTURE']).read_text())\n"
-                      "endpoint=sys.argv[2]\n"
-                      "if endpoint.rsplit('/', 1)[-1].isdigit():\n"
-                      "    collection = 'issues' if '/issues/' in endpoint else 'pulls'\n"
-                      "    row = next((row for row in data.get(collection, []) if row['number'] == int(endpoint.rsplit('/', 1)[-1])), None)\n"
-                      "    if row is None: sys.stderr.write('(HTTP 404)'); sys.exit(1)\n"
-                      "    print(json.dumps(row)); sys.exit()\n"
-                      "with open(os.environ['POINTER_FIXTURE']+'.calls', 'a') as log: log.write(endpoint+'\\n')\n"
-                      "rows=data['files'] if '/files?' in endpoint else [row for row in data['pulls'] if row['state'] == ('closed' if 'state=closed' in endpoint else 'open')]\n"
-                      "print(json.dumps([rows] if '--paginate' in sys.argv else rows))\n")
-        gh.chmod(0o755)
-        self.env.update(PATH=str(binary) + os.pathsep + os.environ["PATH"],
-                        POINTER_FIXTURE=str(self.work / "pulls.json"))
-        self.set_pulls([])
 
     def set_pulls(self, pulls, files=None):
         (self.work / "pulls.json").write_text(json.dumps(dict(pulls=pulls, files=files or [])))
@@ -1482,8 +1490,81 @@ class CommandPointerCLI(unittest.TestCase):
         self.git("push", "upstream", "fix/middle", "fix/top")
         for target in self.step["live"]["branches"]:
             target["remote_sha"] = head
-        self.render()
+        remote = self.work / "remote.git"
+        unavailable = remote.rename(self.work / "remote-unavailable.git")
+        try:
+            self.assertIn("cannot check live state", self.render().stderr)
+        finally:
+            unavailable.rename(remote)
         self.assertIn("already at local SHA", self.cli("pointer", "push", code=2).stderr)
+        self.assertIn("mark it done", self.render(code=2).stderr)
+        self.assertIn("Pushed fix/demo", self.cli("check-open", code=2).stderr)
+        self.step.update(status="done", result="Pushed all three branches.")
+        self.render()
+        self.assertIn("Pushed all three branches.", self.output.read_text().split("## Done so far")[1])
+
+    def test_merge_and_close_require_the_named_target_to_be_finished(self):
+        self.state["repo"] = "example/project"
+        pulls = [dict(number=42, state="closed", merged_at=None)]
+        issues = [dict(number=43, state="open")]
+        fixture = self.work / "pulls.json"
+        for kind, action, number, rows, field, value, result in (
+                ("pr", "merge", 42, pulls, "merged_at", "2026-12-19T09:00:00Z", "Merged #42."),
+                ("issue", "close", 43, issues, "state", "closed", "Closed #43.")):
+            with self.subTest(action=action):
+                command = "gh %s %s %d -R example/project" % (kind, action, number)
+                if kind == "pr":
+                    command = ("gh pr checks 42 -R example/project --watch --fail-fast &&\n"
+                               "gh pr review 42 -R example/project --approve &&\n" + command)
+                self.step.update(status="open", why="Finish #%d" % number, command=command)
+                self.step.pop("result", None)
+                fixture.write_text(json.dumps(dict(pulls=pulls, issues=issues)))
+                self.render()
+                rows[0][field] = value
+                fixture.write_text(json.dumps(dict(pulls=pulls, issues=issues)))
+                self.assertIn("mark it done", self.render(code=2).stderr)
+                self.step.update(command=command + " && echo still pending")
+                self.render()
+                self.step.update(status="done", command=command, result=result)
+                self.render()
+                self.assertIn("Done so far", self.output.read_text())
+                self.assertIn(result.split()[0], self.output.read_text().split("## Done so far")[1])
+
+    def test_unreadable_live_step_stays_open(self):
+        self.step.update(command="gh issue close 43 -R example/project", why="Resolve example/project#43")
+        (self.work / "pulls.json").unlink()
+        self.assertIn("cannot check live state", self.render().stderr)
+        self.assertIn("gh issue close 43", self.output.read_text().split("## Done so far")[0])
+
+    def test_pushed_branch_with_pr_creation_still_pending(self):
+        self.live_branch()
+        self.step["command"] = ("cd " + str(self.work) + " &&\n" + self.step["command"] +
+                                " &&\ngh pr create -R example/project -H contributor:fix/demo -F body.md")
+        self.render()
+        self.git("push", "origin", "fix/demo")
+        self.assertIn("remove the push", self.render(code=2).stderr)
+        self.set_pulls([dict(number=42, state="closed", merged_at="2099-12-02T00:00:00Z",
+                             updated_at="2099-12-02T00:00:00Z",
+                             html_url="https://github.com/example/project/pull/42",
+                             head=dict(label="contributor:fix/demo", sha=self.git("rev-parse", "HEAD")))])
+        self.git("push", "origin", "--delete", "fix/demo")
+        self.assertIn("mark it done", self.render(code=2).stderr)
+        self.step.update(status="done", result="Merged https://github.com/example/project/pull/42.")
+        self.render()
+        self.assertIn("Merged [https://github.com/example/project/pull/42]", self.output.read_text().split("## Done so far")[1])
+
+    def test_render_accepts_a_bare_head_for_a_same_repository_pr(self):
+        self.live_branch()
+        self.step["live"]["head"] = "example:fix/demo"
+        self.step["command"] = ("cd " + str(self.work) + " &&\n" + self.step["command"] +
+                                " &&\ngh pr create -R example/project -H fix/demo -F body.md")
+        self.render()
+
+    def test_render_names_the_step_when_the_pr_head_differs(self):
+        self.live_branch()
+        self.step["command"] = ("cd " + str(self.work) + " &&\n" + self.step["command"] +
+                                " &&\ngh pr create -R example/project -H fix/demo -F body.md")
+        self.assertIn("step 1 (push): PR creation differs", self.render(code=2).stderr)
 
     def test_render_and_pointer_accept_branchless_body_edits(self):
         self.live_branch()

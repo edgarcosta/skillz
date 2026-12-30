@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a handback state, check a pointer, or read page responses.
+"""Render a handback state, check open steps or a pointer, or read page responses.
 
 Push/PR steps use live selectors: checkout (absolute), remote (configured name),
 branch, repo (owner/name), head (owner:branch), files (repository-relative paths),
@@ -180,8 +180,11 @@ def validate(state, render=False):
             raise Usage("missing title for " + sid)
         if step["status"] == "done":
             field = "result" if step["kind"] == "command" else "answer"
-            if not isinstance(step.get(field), str) or not step[field].strip():
+            value = step.get(field)
+            if not isinstance(value, str) or not value.strip():
                 raise Usage("done %s %s missing %s" % (step["kind"], sid, field))
+            if render and value.splitlines() != [value]:
+                raise Usage("done %s %s needs a one-line %s" % (step["kind"], sid, field))
         if "waiting" in step and (type(step["waiting"]) is not bool or step["kind"] != "decision"):
             raise Usage("waiting must be a boolean on a decision: " + sid)
         if step["kind"] == "command":
@@ -692,18 +695,27 @@ RULING_GUIDANCE = ("Pick the ruled option to confirm, another option to replace 
                    "then say check in the conversation that owns this page.")
 WAITING_GUIDANCE = ("Pick an option or send a note; work that depends on this decision waits for your ruling. "
                     "Then say check in the conversation that owns this page.")
+WAITING_LABEL = "Waiting for your ruling"
+REVIEW_LABEL = "Decided for you, no action needed"
 
 
 def waiting(step):
     return step["status"] == "open" and step.get("waiting") is True
 
 
-def decision_state(step):
-    if waiting(step):
-        return "Waiting for your ruling"
-    if step["status"] == "open" and "jury" in step and step.get("ruling") and not step["ruling"].startswith("Not applied"):
-        return "Optional review"
-    return ""
+def applied_ruling(step):
+    return (step["status"] == "open" and not waiting(step) and "jury" in step and
+            bool(step.get("ruling")) and not step["ruling"].startswith("Not applied"))
+
+
+def review_steps(state):
+    return sorted((step for step in state["steps"] if applied_ruling(step)), key=lambda step: step["num"])
+
+
+def ruling_summary(step, text):
+    title = text(" ".join(step["title"].split()))
+    ruling = esc(" ".join(step["ruling"].split()))
+    return "%d. %s - %s" % (step["num"], title, ruling)
 
 
 def options_html(step, text, rows=()):
@@ -747,7 +759,7 @@ def jury_html(step, text):
 
 
 def open_entries(state):
-    steps = ordered_steps(state, "open")
+    steps = [step for step in ordered_steps(state, "open") if not applied_ruling(step)]
     units, grouped = [], set()
     for group in state.get("groups", []):
         members = [step for step in steps if step["id"] in group["steps"]]
@@ -826,10 +838,14 @@ def step_html(step, text):
     sid = esc(step["id"])
     title = "%d. %s" % (step["num"], text(step["title"]))
     finished = step["status"] == "done"
-    head = '<details open class="step" data-step="%s" data-num="%d"><summary>%s<span class="ran" hidden> - Ran; output awaits review.</span></summary>' % (
-        sid, step["num"], title)
     if finished:
         head = '<details class="finished" data-step="%s" data-num="%d"><summary>%s</summary>' % (
+            sid, step["num"], title)
+    elif applied_ruling(step):
+        head = '<details class="step" data-step="%s" data-num="%d"><summary>%s</summary>' % (
+            sid, step["num"], ruling_summary(step, text))
+    else:
+        head = '<details open class="step" data-step="%s" data-num="%d"><summary>%s<span class="ran" hidden> - Ran; output awaits review.</span></summary>' % (
             sid, step["num"], title)
     if step["kind"] == "command":
         body = "".join(prose_html(step[field], text, label) if field in ("why", "success") else
@@ -847,7 +863,7 @@ def step_html(step, text):
         if not finished:
             body += '<label class="tick" hidden><input type="checkbox" disabled data-cmd="%s"> I ran this</label>' % command_hash(step["command"])
     else:
-        body = '<p class="decision-state"><strong>%s</strong></p>' % esc(decision_state(step)) if decision_state(step) else ""
+        body = '<p class="decision-state"><strong>%s</strong></p>' % WAITING_LABEL if waiting(step) else ""
         if step.get("context"):
             body += prose_html(step["context"], text)
         if not finished and "direct" in step:
@@ -893,6 +909,7 @@ def step_html(step, text):
 
 def render_html(state):
     text = lambda value: linked_text(value, state.get("repo"))
+    review = "".join(step_html(step, text) for step in review_steps(state))
     after = "".join('<li value="%d" data-num="%d"%s><strong>%s:</strong> %s</li>' %
                     (item["num"], item["num"], ' data-step="%s"' % esc(item["id"]) if item.get("id") is not None else "",
                      text(item["owner"]), text(item["title"])) for item in state["after"])
@@ -907,6 +924,7 @@ def render_html(state):
         "NOW": prose_html(state["now"], text, "Now", "now"), "UPDATED": text(state["updated"]),
         "OPEN": "".join('<h3 data-num="%d">%s</h3>' % (num, text(title)) if step is None else step_html(step, text)
                         for title, num, step in open_entries(state)),
+        "REVIEW": '<section><details><summary>%s</summary>%s</details></section>' % (REVIEW_LABEL, review) if review else "",
         "AFTER": after, "SESSIONS": sessions,
         "DONE": "".join(step_html(s, text) for s in ordered_steps(state, "done")) +
                 "".join('<p>%s</p>' % text(value) for value in state["done"]),
@@ -929,7 +947,7 @@ def md_text(value):
 
 
 def decision_md(step, text):
-    lines = ["**%s**" % decision_state(step), ""] if decision_state(step) else []
+    lines = ["**%s**" % WAITING_LABEL, ""] if waiting(step) else []
     if step.get("context"):
         lines += [prose_md(step["context"], text), ""]
     if step["status"] == "open" and "direct" in step:
@@ -973,10 +991,21 @@ def decision_md(step, text):
     return lines
 
 
+def priority_md(step, text):
+    lines = ["Priority: " + step["priority"], ""]
+    if step["priority"] == "high":
+        lines += [prose_md(step["priority_reason"], text, "Why high"), ""]
+    return lines
+
+
 def render_md(state):
     text = lambda value: linked_text(value, state.get("repo"), markdown=True)
+    review = review_steps(state)
     lines = ["# " + text(state["title"]), "", prose_md(state["goal"], text), "",
-             prose_md(state["now"], text, "Now"), "", "Updated: " + text(state["updated"]), "", "## Needs you", ""]
+             prose_md(state["now"], text, "Now"), "", "Updated: " + text(state["updated"]), ""]
+    if review:
+        lines += ["<section>", ""]
+    lines += ["## Needs you", ""]
     entries = list(open_entries(state))
     heading = "####" if any(step is None for title, num, step in entries) else "###"
     for title, num, step in entries:
@@ -984,9 +1013,7 @@ def render_md(state):
             lines += ["### " + text(title), ""]
             continue
         lines += ["%s %d. %s" % (heading, step["num"], text(step["title"])), ""]
-        lines += ["Priority: " + step["priority"], ""]
-        if step["priority"] == "high":
-            lines += [prose_md(step["priority_reason"], text, "Why high"), ""]
+        lines += priority_md(step, text)
         if step["kind"] == "command":
             for field, label in (("where", "Where"), ("why", "Why"), ("success", "Success"), ("time", "Time")):
                 if step.get(field):
@@ -998,6 +1025,15 @@ def render_md(state):
             lines += ["Reply in chat with the step number.", ""]
         else:
             lines += decision_md(step, text)
+    if review:
+        lines += ["</section>", "", "<details><summary>" + REVIEW_LABEL + "</summary>", ""]
+        html_text = lambda value: linked_text(value, state.get("repo"))
+        for step in review:
+            lines += ["<details>", "<summary>" + ruling_summary(step, html_text) + "</summary>", ""]
+            lines += priority_md(step, text)
+            lines += decision_md(step, text)
+            lines += ["</details>", ""]
+        lines += ["</details>", ""]
     lines += ["## After that", ""]
     for item in state["after"]:
         lines += ["- Step %d: %s: %s" % (item["num"], text(item["owner"]), text(item["title"]))]
@@ -1640,6 +1676,138 @@ def stack_remotes(step):
             for part in command_parts(step["command"]) if part[:3] == ["gh", "stack", "push"]]
 
 
+def numbered_action(words):
+    if words[:2] not in (["gh", "pr"], ["gh", "issue"]):
+        return None
+    options, args = command_options(words[2:], {"-R", "--repo", "--match-head-commit", "--reason"})
+    repo = options.get("-R", options.get("--repo", ""))
+    if len(args) != 2 or not re.fullmatch(r"[1-9][0-9]*", args[1]) or not re.fullmatch(REPO, repo):
+        return None
+    return (words[1], repo, args[1]), args[0]
+
+
+def numbered_completion(helper, parts):
+    target = numbered_action(parts[-1])
+    if target is None:
+        return None
+    (kind, target_repo, number), action = target
+    # A merge chain can skip its checks and approval once the same PR merges.
+    if parts[:-1] and action != "merge":
+        return None
+    for part in parts[:-1]:
+        prerequisite = numbered_action(part)
+        if prerequisite == (target[0], "checks"):
+            continue
+        if prerequisite != (target[0], "review") or not {"--approve", "-a"}.intersection(part):
+            return None
+    if any(word.partition("=")[0] in {"--delete-branch", "-d", "--comment", "-c"} for word in parts[-1]):
+        return None
+    collection = "pulls" if kind == "pr" else "issues"
+    row = helper["github_item"](target_repo, collection, number)
+    if row is None or "pull_request" in row:
+        return None
+    merged = kind == "pr" and row.get("merged_at")
+    if merged or (action == "close" and row.get("state") == "closed"):
+        path = "pull" if kind == "pr" else "issues"
+        return "%s https://github.com/%s/%s/%s" % ("Merged" if merged else "Closed", target_repo, path, number)
+    return None
+
+
+def push_targets(words, branches):
+    if words[:3] == ["gh", "stack", "push"]:
+        return all(words[3:] in (["--remote", live["remote"]], ["--remote=" + live["remote"]])
+                   for live in branches)
+    if words[:2] != ["git", "push"]:
+        return False
+    operands = [word for word in words[2:] if word not in ("-u", "--set-upstream") and
+                not word.startswith("--force-with-lease=")]
+    return operands == [branches[0]["remote"], *(live["branch"] for live in branches)] and all(
+        live["remote"] == operands[0] for live in branches)
+
+
+def created_pr(helper, live, words):
+    options, _ = command_options(words, {"-R", "--repo", "-H", "--head", "-B", "--base"})
+    repo = options.get("-R", options.get("--repo", live["repo"]))
+    head = options.get("-H", options.get("--head", live["head"]))
+    if ":" not in head:
+        head = repo.split("/", 1)[0] + ":" + head
+    if repo != live["repo"] or head != live["head"]:
+        raise Usage("PR creation differs from live branch selectors")
+    local = helper["git"](live["checkout"], "rev-parse", "--verify", "refs/heads/" + live["branch"] + "^{commit}")
+    since = helper["git"](live["checkout"], "show", "-s", "--format=%cI", live["base"])
+    matches = helper["matching_prs"](live["repo"], head=live["head"], since=since)
+    base = options.get("-B", options.get("--base"))
+    for match in matches:
+        if match["head"] != local:
+            continue
+        if base:
+            pr = helper["github_item"](live["repo"], "pulls", match["number"])
+            if pr is None or pr["base"]["ref"] != base:
+                continue
+        return "%s %s" % ("Merged" if match["state"] == "merged" else "Opened", match["url"])
+    return None
+
+
+def branch_completion(helper, step, parts):
+    create = parts[-1][:3] == ["gh", "pr", "create"]
+    pushes = parts[:-1] if create else parts
+    if len(pushes) > 1:
+        return None, False
+    branches, _ = live_selectors(step)
+    if not branches or (pushes and not push_targets(pushes[0], branches)):
+        return None, False
+    if create:
+        if len(branches) != 1:
+            return None, False
+        result = created_pr(helper, branches[0], parts[-1][3:])
+        if result or not pushes:
+            return result, False
+    for live in branches:
+        snapshot = helper["branch_snapshot"](live["checkout"], live["remote"], live["branch"])
+        if snapshot["local"] != snapshot["remote"]:
+            return None, False
+    if create:
+        return None, True
+    return "Pushed " + ", ".join(live["branch"] for live in branches), False
+
+
+def check_open_steps(state):
+    helper = None
+    finished = []
+    for step in state["steps"]:
+        if step["status"] != "open":
+            continue
+        label = "step %d (%s)" % (step["num"], step["id"])
+        if step["kind"] == "decision":
+            if isinstance(step.get("answer"), str) and step["answer"].strip():
+                finished.append(label + " has a recorded answer; mark it done")
+            continue
+        parts = [part for part in command_parts(step["command"]) if part[0] != "cd"]
+        if not parts:
+            continue
+        numbered = parts[-1][:3] in (["gh", "pr", "merge"], ["gh", "pr", "close"], ["gh", "issue", "close"])
+        branch = "live" in step and (parts[0][:2] == ["git", "push"] or
+                                    parts[0][:3] in (["gh", "stack", "push"], ["gh", "pr", "create"]))
+        if not (numbered or branch):
+            continue
+        helper = helper or sibling_script("handback-state")
+        try:
+            if numbered:
+                result, drop_push = numbered_completion(helper, parts), False
+            else:
+                result, drop_push = branch_completion(helper, step, parts)
+            if result:
+                finished.append("%s: %s; mark it done with a one-line result" % (label, result))
+            elif drop_push:
+                finished.append(label + " has already been pushed; remove the push and keep the PR creation")
+        except Usage as error:
+            raise Usage("%s: %s" % (label, error)) from error
+        except (helper["CheckError"], ValueError, KeyError, TypeError, AttributeError) as error:
+            print("handback-page: %s: cannot check live state: %s" % (label, error), file=sys.stderr)
+    if finished:
+        raise Usage("update open steps with finished work:\n" + "\n".join(finished))
+
+
 def main():
     parser = Parser(description=__doc__, epilog=(
         'Publish HTML with capabilities {"db":{}}. Read takes DBDIR from ArtifactData list out_dir: '
@@ -1664,6 +1832,8 @@ def main():
     render.add_argument("--md", action="store_true")
     render.add_argument("--responses", metavar="DBDIR",
                         help="refuse open steps with current picks or ticks from read's response directory")
+    check_open = subs.add_parser("check-open", help="report open steps whose work is already finished")
+    check_open.add_argument("state")
     point = subs.add_parser("pointer", help="live-check a rendered push or PR step immediately before linking it",
                             description=__doc__)
     point.add_argument("state")
@@ -1703,6 +1873,9 @@ def main():
             convert_jury(state, args)
             return 0
         validate(state, render=args.action == "render")
+        if args.action == "check-open":
+            check_open_steps(state)
+            return 0
         if args.action == "render":
             validate_decision_scopes(state)
             validate_short_decisions(state)
@@ -1729,16 +1902,15 @@ def main():
                 if unsettled:
                     raise Usage("settle responses before rendering: " + ", ".join(unsettled))
             check_commands(state)
+            check_open_steps(state)
             snapshot = Path(args.state).with_suffix(".numbers.json")
             numbers = step_numbers(state, load(snapshot) if snapshot.exists() else {})
             now = state["now"]
             # A state with no marker may carry a hand-written count, which the renderer keeps.
             if any("waiting" in step for step in state["steps"]):
                 now = re.sub(r"^\d+ decisions? waiting for your ruling; ", "", now)
-            completion = re.fullmatch(r"Work done; (\d+) rulings? open for optional review", now)
-            if completion:
-                count = int(completion[1])
-                now = "Work done; %d %s open for optional review" % (count, "ruling" if count == 1 else "rulings")
+            if re.fullmatch(r"Work done; \d+ rulings? open for optional review", now):
+                now = "Review the open steps." if any(open_entries(state)) else "Done, nothing left for you"
             held = sum(waiting(step) for step in state["steps"])
             state["now"] = ("%d %s waiting for your ruling; %s" % (held, "decision" if held == 1 else "decisions", now)
                             if held else now)

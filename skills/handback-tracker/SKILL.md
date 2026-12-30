@@ -95,8 +95,8 @@ The JSON fields are:
   high steps require a one-line `priority_reason`. Judge importance by deadlines, consequences of delay, and dependencies.
   Older integers read as 1=high, 2-3=medium, and 4+=low; save levels at the next update.
   Supply missing levels and high reasons before republishing; numbers stay fixed.
-- Open command: `where`, `why`, `success`, `command`; optional `time` when over a minute.
-  Finished command: `result`.
+- An open command needs `where`, `why`, `success`, and `command`, with optional `time` when it takes over a minute.
+  A finished command needs a one-line `result`.
 - A command that posts text (a PR body, comment, review, issue, or message) carries `previews`, a list of
   `{"title", "path"}` with absolute paths; the page renders each file above the command.
   The command posts straight from that file, so the preview is where the user reads the text.
@@ -128,8 +128,9 @@ The JSON fields are:
 - Optional decision `waiting`, a boolean: `true` marks a decision that holds work until the user rules.
   Set it on a card whose `decision-review verdict` action is `wait`; `decision-review collect` sets it itself.
   The verdict alone decides the marker; a review label is not a wait verdict.
-  Render shows each open waiting card as "Waiting for your ruling", an open jury card with an applied ruling as
-  "Optional review", and prefixes `now` with the open waiting count.
+  The tracker labels open waiting decisions "Waiting for your ruling" and prefixes `now` with their count.
+  Applied jury rulings stay open for optional review in the closed "Decided for you, no action needed" disclosure below "Needs you".
+  Each line shows the decision and its ruling and opens to the details and response controls.
 - Optional decision `jury`: nonempty `lines` of juror objects and optional `agreement`,
   one authored line with its count. Each juror has nonempty `juror` and `model` display strings;
   juror names are unique within a decision. Optional `pick` and `reason` keep complete PICK and
@@ -252,6 +253,13 @@ A chat message starts the readback even when it concerns something else; there i
    This acknowledges that exact pick while keeping the card open for clarification.
    Render checks and saves `<state stem>.numbers.json` beside the state file automatically.
    Keep this sidecar with the state across sessions; it reserves numbers even for removed steps.
+
+   Render also refuses open cards with a recorded answer or live evidence that their command finished.
+   It checks push and PR creation commands with `live` branch selectors.
+   It checks numbered PR merge, PR close, and issue close commands that give the repository with `-R` or `--repo`.
+   It checks the usual approval and merge chain against its named PR.
+   Set completed cards to `done` with a one-line `answer` for a decision or `result` for a command.
+   If a branch was pushed and its PR still needs opening, remove the push and keep the PR creation open.
 3. Publish `PAGE.html` with the Artifact tool, explicitly declaring `capabilities: {db:{}}`.
    Keep the page private. On every republish, pass the `url` saved in state; omit `url` only
    on the first publish. If publishing is refused because the page changed, re-read the
@@ -326,6 +334,11 @@ A chat message starts the readback even when it concerns something else; there i
    ```
 
    After deleting a tick or note, read that collection unfiltered with `--replace` or a fresh `DBDIR` snapshot before rendering.
+
+   Before replying about the tracker, have the worker run `python3 -B <this directory>/scripts/handback-page.py check-open STATE.json`.
+   Exit 2 lists steps to update before republishing.
+   If the script reports unreadable live state, retain the open step and explain what the worker could not verify.
+
 5. Copy each answered note from `read` into `notes[id]` and answer through `replies[id]`.
    Leave a decision open until the user picks an option or confirms your reading of their note.
    Follow `jury` for current-record checks, recording and correction approval.
@@ -335,12 +348,10 @@ A chat message starts the readback even when it concerns something else; there i
    The resumed task reads the current decision record and notes before continuing.
    An open provisional card is optional review: work may finish while it awaits a response.
    A waiting card holds its decision: work that depends on it waits, and independent work continues.
-   Republish the same artifact at every state change: a step finished, a new
-   step ready, a decision answered, or a session idle. Update `now` and `updated` each time;
-   repeat the response check and render steps. At completion, `now` reads
-   "Done, nothing left for you" when no response remains; with provisional cards open, use
-   "Work done; 1 ruling open for optional review" for one, or
-   "Work done; N rulings open for optional review" otherwise. Keep side notes.
+   Republish the same artifact at every state change: a step finished, a new step ready, a decision answered, or a session idle.
+   Update `now` and `updated` each time, then repeat the response check and render steps.
+   At completion, use "Done, nothing left for you" when the remaining open rulings are optional or no steps remain.
+   Keep side notes.
 
 For a Stop publication check, use the deployed user-level hooks and write only the owning session's config.
 After checking the rendered files, mark them ready with `python3 -B <this directory>/scripts/publish-guard.py --config CONFIG mark-ready ARTIFACT_SLUG` before publishing.
