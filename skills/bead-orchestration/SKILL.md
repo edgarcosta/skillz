@@ -44,6 +44,18 @@ it convenes juries and asks the user. Have an independent worker check the brief
 bead before executor dispatch; the executor also checks that match before starting.
 This delegates brief writing; expanders and executors remain one-shot and do not re-delegate.
 
+When the user authorizes a plan and leaves the design open, settle the design in this order.
+
+1. Dispatch one facts-only worker at `tier:mid` because the worker must judge what counts as evidence.
+   Use the lane the local binding names for this worker, or dispatch through your harness as in section 7.
+   Have the worker write a report limited to evidence.
+2. Use [jury](../jury/SKILL.md) to convene a brainstorm jury.
+   Give jurors only the facts from the report and the open question.
+3. As orchestrator, combine the jury's proposals into four options.
+4. Convene a voting jury to pick one of the four options and record the ruling through section 4.
+
+Dispatch a worker to write the plan for the winner after the vote.
+
 For smaller settled tasks, write the tree as orchestrator; exploration goes to a short-lived
 worker at the tier it demands. Each small child needs a done-condition a third party can check (a command
 and expected result, or an observable fact), one tier label with a one-line reason, and

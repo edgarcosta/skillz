@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record published file hashes and check an owning session's pages before Stop.
+"""Check for handback renders that are ready to publish.
 
 Exit 0: handled, including a JSON Stop block. Exit 1: check failed; Stop allowed.
 Exit 2: invalid arguments, or input/output failure in another command.
@@ -78,6 +78,10 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def file_digests(root, files):
+    return {name: digest(root / name) for name in files}
+
+
 def running(pid):
     try:
         os.kill(pid, 0)
@@ -114,11 +118,14 @@ Owning session setup:
   Paths in files are absolute or relative to root. Session IDs use letters,
   digits, hyphens, or underscores. Hooks read event JSON from stdin and find the
   config by session_id, independently of the current directory or profile.
-  Owning sessions write only their config; hook deployment is once per machine.
-  Publish every registered artifact successfully to establish its first stamp.
-  Verify a changed sample blocks, an unchanged sample allows, and the harness
-  invokes the user-level hooks. For migration, then remove project hooks naming
-  the trial script, keeping sibling hooks and other settings. Delete the trial script.
+  Each owning session creates its own config. Deploy the hooks once per machine.
+  To mark a checked render and its assets ready, run the following command.
+  python3 -B /absolute/publish-guard.py --config ~/.cache/handback-tracker/publish-guard/SESSION_ID.json mark-ready artifact-slug
+  Repeat after checking a new render. A ready mark applies while every registered
+  file matches its saved hash. Publish the checked files before editing them again.
+  Verify a ready unpublished sample blocks, a draft allows Stop, and the harness
+  invokes the user-level hooks. For migration, then remove project hooks naming the
+  trial script, keeping sibling hooks and other settings. Delete the trial script.
   Delete the config when the session stops owning its pages.
 
 Worker ownership (any local harness, before its worker writes the page):
@@ -129,9 +136,10 @@ Worker ownership (any local harness, before its worker writes the page):
 
 Other harnesses may call record/check with the same event fields. Both act only
 when event.session_id matches config.session_id.
---config selects an explicit path for other harnesses and worker commands.
+--config selects an explicit path for other harnesses, mark-ready, and worker commands.
 State lives beside the config as <config stem>.state.json, with a lock.
-An unstamped artifact allows Stop. stop_hook_active: true allows the retry.
+Only a ready render awaiting its first publication or republish blocks Stop.
+stop_hook_active: true allows the retry.
 An absent config makes both hooks exit quietly; other check errors report exit 1
 without blocking Stop.
 Only rendered files are checked. record hashes files after publication succeeds;
@@ -141,14 +149,18 @@ finish edits before publishing so those bytes match the upload.
     commands = parser.add_subparsers(dest="mode", required=True)
     for mode in ("record", "check"):
         commands.add_parser(mode, help="read hook event JSON from stdin")
-    for mode in ("worker-start", "worker-stop"):
-        worker = commands.add_parser(mode, help="set or clear an artifact's owning worker")
-        worker.add_argument("artifact")
+    for mode, help_text in (
+        ("mark-ready", "mark the checked files ready to publish"),
+        ("worker-start", "set an artifact's owning worker"),
+        ("worker-stop", "clear an artifact's owning worker"),
+    ):
+        artifact_command = commands.add_parser(mode, help=help_text)
+        artifact_command.add_argument("artifact")
         if mode == "worker-start":
-            worker.add_argument("--pid", type=int, required=True)
+            artifact_command.add_argument("--pid", type=int, required=True)
     args = parser.parse_args()
-    if args.mode.startswith("worker-") and args.config is None:
-        parser.error("worker commands require --config")
+    if args.mode not in ("record", "check") and args.config is None:
+        parser.error(f"{args.mode} requires --config")
     return args
 
 
@@ -179,22 +191,25 @@ def main(args):
                  if isinstance(obj.get(key), str) and obj[key] in config["pages"]}
         if not slugs:
             return
-    elif args.mode.startswith("worker-"):
+    elif args.mode != "check":
         if args.artifact not in config["pages"]:
-            raise ValueError("worker artifact is not registered")
+            raise ValueError("artifact is not registered")
         if args.mode == "worker-start" and args.pid <= 0:
             raise ValueError("worker PID must be positive")
 
     state_path = config_path.with_suffix(".state.json")
+    root = Path(config["root"])
     with state_path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = load(state_path) if state_path.exists() else {}
         published = state.setdefault("published", {})
+        ready = state.setdefault("ready", {})
         workers = state.setdefault("workers", {})
         if args.mode == "record":
             for slug in slugs:
-                published[slug] = {name: digest(Path(config["root"]) / name)
-                                   for name in config["pages"][slug]["files"]}
+                published[slug] = file_digests(root, config["pages"][slug]["files"])
+        elif args.mode == "mark-ready":
+            ready[args.artifact] = file_digests(root, config["pages"][args.artifact]["files"])
         elif args.mode == "worker-start":
             workers[args.artifact] = args.pid
         elif args.mode == "worker-stop":
@@ -202,14 +217,19 @@ def main(args):
         else:
             reasons = []
             for slug, page in config["pages"].items():
-                if slug not in published or (slug in workers and running(workers[slug])):
+                if slug not in ready or (slug in workers and running(workers[slug])):
                     continue
-                for name in page["files"]:
-                    path = Path(config["root"]) / name
-                    if not path.exists():
-                        reasons.append(f"The {page['label']} file {name} is missing. "
-                                       "Restore it or remove it from the guard config, then republish.")
-                    elif digest(path) != published[slug].get(name):
+                try:
+                    current = file_digests(root, page["files"])
+                except FileNotFoundError:
+                    continue
+                if current != ready[slug]:
+                    continue
+                if slug not in published:
+                    reasons.append(f"Publish the {page['label']}: the checked render has not been published.")
+                    continue
+                for name, hash_value in current.items():
+                    if hash_value != published[slug].get(name):
                         reasons.append(f"Republish the {page['label']}: {name} changed since its last publish.")
             if reasons:
                 print(json.dumps({"decision": "block", "reason": "\n".join(reasons)}))
