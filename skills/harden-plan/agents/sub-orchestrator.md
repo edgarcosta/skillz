@@ -11,9 +11,13 @@ Paths below are relative to the skills root, the directory that contains the har
 
 ## Setup
 
-Read the doc. If Goals and Non-Goals sections are missing, infer them from the doc plus the invocation context, write them into the doc with `review-run write <run-dir> <doc>` (the new text on stdin), and mark them as inferred by the harness. The anchor exists because overengineering is only decidable relative to stated scope; without it the simplicity lens has nothing to measure against. Lead the final report with the anchor and note which dispositions hinged on inferred scope.
+Read the doc and use its stated Goals and Non-Goals to judge scope.
+Infer any missing Goals or Non-Goals from the doc and the invocation context, and mark them as harness-inferred.
+Keep inferred scope in the review context throughout the run so that inferring scope leaves the plan's author families intact.
 
-Write the invocation context you were given (goals, constraints, settled decisions, anything the user said at dispatch) to `<run-dir>/context.md` once, before the first round, even when the doc already carries Goals and Non-Goals: the anchor scopes the review, the context carries requirements specific to this invocation, and every reviewer prompt gets both. Leave the file empty when there was none.
+Before the first round, write the invocation context you were given (goals, constraints, and settled decisions) to `<run-dir>/context.md`.
+Append any inferred scope under its own heading in that file so every reviewer gets the same scope.
+Leave the file empty when there is neither invocation context nor inferred scope.
 
 Keep the ledger of every finding ever raised with `review-run log <run-dir> finding <lane> round <n>: <finding> / <must-fix, rejected, contested or duplicate> / <one-sentence reason>`; the file is `<run-dir>/ledger.tsv`. Feed the rejected entries to every subsequent reviewer as "previously raised and rejected, with reasons; do not re-raise". Feed contested entries alongside them as "contested; goes to the jury after this run; do not re-raise". The ledger is what stops rejected findings and contested choices from resurfacing round after round.
 
@@ -34,8 +38,14 @@ Give every dispatch a unique artifact id even when several dispatches use the sa
 
 ## The loop
 
-1. **Flash rounds, cap 3.** Round 1 fans out three Flash finders in parallel, blind to each other so agreement between lanes is evidence rather than echo, one lens each: (a) feasibility against the actual repository, hunting steps that reference code, files, or behavior that does not exist; (b) internal consistency and completeness: contradictions, ordering errors, missing acceptance criteria for a stated goal; (c) simplicity and YAGNI: scope creep relative to the anchor. Later Flash rounds are a single general re-check fed the ledger. Each round: collect findings, triage every one against the rubric, apply a minimal revision covering must-fix findings and contested alternatives only, update the ledger. A round with zero accepted findings ends the tier.
-2. **Heavy pass, cap 2 cycles.** Dispatch the GPT lane and the heavy Claude lane in parallel, blind to each other, each given its doc copy, the anchor, the addendum's reject list framed as "do not raise", and the rejected and contested ledger entries. Triage, minimal revision, then one cheap Flash re-check, then at most one more heavy pass.
+1. **Flash rounds, cap 3.**
+   Round 1 fans out three Flash finders in parallel, blind to each other so agreement between lanes is evidence rather than echo, one lens each: (a) feasibility against the actual repository, hunting steps that reference code, files, or behavior that does not exist; (b) internal consistency and completeness: contradictions, ordering errors, missing acceptance criteria for a stated goal; (c) simplicity and YAGNI: scope creep relative to the Goals and Non-Goals.
+   Later Flash rounds are a single general re-check fed the ledger.
+   Each round: collect findings, triage every one against the rubric, apply a minimal revision covering must-fix findings and contested alternatives only, update the ledger.
+   A round with zero accepted findings ends the tier.
+2. **Heavy pass, cap 2 cycles.**
+   Dispatch the GPT lane and the heavy Claude lane in parallel, blind to each other, each given its doc copy, the review context, the addendum's reject list framed as "do not raise", and the rejected and contested ledger entries.
+   Triage, minimal revision, then one cheap Flash re-check, then at most one more heavy pass.
 3. **Fixed point.** Converged means a full heavy pass with zero accepted findings. Hitting a cap instead is non-convergence: report it as such with the residual findings, never declare success.
 
 ## Triage rubric
@@ -75,7 +85,7 @@ After the dispatching-agents retry step, a failed lane or picker exit 3 or 5 is 
 
 Report back to the main session:
 
-- the inferred-scope flag: whether Goals and Non-Goals were harness-inferred, and which dispositions hinged on them;
+- the Goals and Non-Goals, with any inferred sections marked as proposed text for the plan author and the dispositions that depended on them;
 - the per-round trace: raised, accepted, rejected, contested and duplicate counts per lane;
 - the ledger file path, and the full ledger when it is short;
 - a short summary of how the doc changed versus the pre-review copy;

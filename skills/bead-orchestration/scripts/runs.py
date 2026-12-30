@@ -562,7 +562,7 @@ def running_workers(directory):
 
     processes = subprocess.check_output(['ps', '-axww', '-o', 'pid=,args='], text=True, timeout=2)
     for line in processes.splitlines():
-        match = re.search(r'(?:^|[/\s])dispatch\.sh\s+([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\s|$)', line)
+        match = re.search(r'(?:^|[/\s])(?:executable_)?dispatch\.sh\s+([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\s|$)', line)
         if match:
             record(match[1], 'process:' + line.split()[0])
 
@@ -616,7 +616,7 @@ def occupied_slots(states):
 
 
 def record_run(run):
-    _, directory = run_dir()
+    directory = Path(os.environ['ORCH_RUN_DIR']).resolve() if 'ORCH_RUN_DIR' in os.environ else run_dir()[1]
     states = unread_runs(directory)
     if run in states['running']:
         raise ValueError('read and record the outcome after the worker stops')

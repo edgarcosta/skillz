@@ -130,7 +130,7 @@ The default cap is five running plus finished-unread workers; `--max-live N` set
 Ask the user before raising the cap above five.
 Run `scripts/result.sh <bead>...` for each run's exit code and a summary of at most five lines.
 Its status uses each bead's latest attempt: 0 when all succeeded, 1 for failure or interruption, or 2 for running or missing runs.
-After reading and recording an outcome in the bead, run `python3 -B scripts/runs.py record <run>` with the same environment and absolute script path to mark that attempt `.recorded`.
+After reading and recording an outcome in the bead, run `python3 -B scripts/runs.py record <run>` with `ORCH_RUN_DIR` set and the absolute script path to mark that attempt `.recorded`; `ORCH_WORKTREE` is not needed.
 Reading a result or waiting for it leaves it unread until this explicit record.
 Run `python3 -B scripts/runs.py unread` to list running, finished-unread, and stopped attempts; the turn-end and compaction hooks show the same groups.
 Stopped attempts remain listed until recorded and occupy no slot; recording an outcome leaves the small-round inspection requirement in force.

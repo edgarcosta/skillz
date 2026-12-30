@@ -5,7 +5,11 @@ description: Iterate a plan or design document to a reviewed fixed point through
 
 # Harden Plan
 
-Revise a plan document in place until it survives review. This is the sibling of audit-changes: audit-changes is a read-only audit of code diffs; harden-plan revises prose plans. Reviewers asked to find issues never return empty, so "reviewer finds nothing" is not a reachable fixed point. The fixed point is zero accepted findings: a judge triages every finding against a written rubric before any revision happens. Three mechanisms keep iterate-on-critique from bloating the plan into an overengineered mess: the triage gate, a persistent rejection ledger fed back to reviewers, and a scope anchor (Goals and Non-Goals sections in the doc itself).
+Revise a plan document in place until it survives review.
+Use audit-changes to review code diffs.
+Reviewers asked to find issues never return empty, so "reviewer finds nothing" is not a reachable fixed point.
+The review converges when the judge accepts zero findings in a full heavy pass.
+The judge triages each finding against a written rubric before revising the plan, feeds rejected findings back to reviewers, and checks proposals against the Goals and Non-Goals for the plan.
 
 Paths below are relative to the skills root, the directory that contains this skill's directory. The run script is `python3 review-protocol/scripts/review-run.py`, written as `review-run` from here on.
 
@@ -30,7 +34,7 @@ Lane grant: this skill authorizes lanes harden.judge, harden.flash, harden.gpt a
 
 When the CLI log carries the sub-orchestrator's final report, or the native agent lifecycle returns it, relay to the user:
 
-- whether Goals and Non-Goals were inferred by the harness rather than written by the user, since dispositions may hinge on inferred scope;
+- the Goals and Non-Goals, any proposed sections for the plan author, and which dispositions depended on inferred scope;
 - the per-round trace and the ledger summary;
 - where the before-copy, the run directory and its `ledger.tsv` are;
 - non-convergence, stated plainly with the residual findings, whenever a round cap was hit. Never present a capped run as success.

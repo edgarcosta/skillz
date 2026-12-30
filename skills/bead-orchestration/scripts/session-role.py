@@ -253,13 +253,13 @@ def control_operation(words, data, scope, session, run_environment=None):
     args = words[3:]
     skills = SCRIPTS.parent.parent
     if script == SCRIPTS / 'runs.py':
+        if args[0] == 'record':
+            return run_environment in ('worker', 'queue') and len(args) == 2 and token(args[1])
         if run_environment == 'worker':
             if args[0] == 'unread':
                 return len(args) == 1
             if len(args) < 2 or not token(args[1]):
                 return False
-            if args[0] == 'record':
-                return len(args) == 2
             if args[0] == 'wait':
                 return len(args) == 2 and data.get('run_in_background') is True
             text = lambda value: bool(value) and not value.startswith('-')
