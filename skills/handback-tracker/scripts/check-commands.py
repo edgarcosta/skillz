@@ -5,7 +5,8 @@ Print LINE:COL rule for each hit, with positions starting at 1.
 Exit 0: clean or no shell blocks; 1: hits; 2: bad arguments or unreadable input.
 Pushes also require resolvable checkouts and raw remote URLs.
 GitHub remotes must store git@github.com:OWNER/REPO.git; Git rewrites are ignored.
-Use --checkout for commands without cd or git -C; it defaults to this directory.
+For pushes without cd or git -C, --checkout defaults to the current directory.
+Use cd /absolute/checkout && before a tracked .sh script command.
 This does not execute draft commands or validate shell syntax.
 """
 
@@ -201,13 +202,14 @@ GH_CREATE_VALUE_FLAGS = {
 }
 
 
-def script_file_hits(words, values):
+def script_file_hits(words, values, checkout):
     index = 0
     while index < len(values):
         word = values[index]
         if word in {"if", "then", "else", "elif", "do", "!"} or re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", word):
             index += 1
         elif os.path.basename(word) == "env":
+            checkout = None
             index += 1
             while index < len(values) and values[index].startswith("-"):
                 flag = values[index]
@@ -238,8 +240,15 @@ def script_file_hits(words, values):
             break
     elif not script.endswith(".sh"):
         return []
+    elif "/" not in script:
+        checkout = None
     if not script or ".tests" in Path(os.path.normpath(script)).parts:
         return []
+    if checkout is not None and script.endswith(".sh"):
+        path = os.path.relpath(os.path.join(checkout, script), checkout)
+        tracked = git_read(checkout, "--literal-pathspecs", "ls-files", "--error-unmatch", "-z", "--", script)
+        if tracked is not None and path in tracked.split("\0"):
+            return []
     return [(words[index][1], words[index][2], "script-file: hand back the commands themselves")]
 
 
@@ -285,7 +294,7 @@ def posting_files(block):
         except (ValueError, IndexError):
             ambiguous = True
             continue
-        hits.extend(script_file_hits(words, values))
+        hits.extend(script_file_hits(words, values, None if ambiguous else directory))
         hits.extend(gh_web_flags(words, values))
         command = values[0]
         if command in ("if", "then", "else", "elif", "fi", "for", "while", "until", "case", "esac", "do", "done"):

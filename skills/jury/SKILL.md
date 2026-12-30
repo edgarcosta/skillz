@@ -20,6 +20,9 @@ The session that talks to the user convenes the jury. A dispatched subagent or h
 
 A question with one right answer gets no jury. A fact, a measurement, or something the code or the documentation settles is looked up, not voted on.
 
+When the user frames a task as mechanical, keep the main branch's behaviour unless the user or a capped review loop sends that choice to the jury.
+If you keep main's behaviour by default, say what you kept in the pull request body and skip the jury for that choice.
+
 ## The panel
 
 Jurors are independent and blind to each other.
