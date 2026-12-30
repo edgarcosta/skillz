@@ -266,6 +266,24 @@ def read_dispatch_child(bead, worktree, env):
     raise ValueError(f'{shlex.join(command)}: read timed out after {elapsed:.1f} seconds{detail}')
 
 
+def start_worker(prefix, worktree, env, log):
+    # The dispatcher holds its lock until fleet-run has started or the claim can be restored.
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd) as startup:
+        try:
+            process = subprocess.Popen(
+                [sys.executable, '-B', str(Path(__file__).resolve()), '_run', prefix, str(write_fd)],
+                cwd=worktree, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True, pass_fds=(write_fd,))
+        finally:
+            os.close(write_fd)
+        outcome = startup.read().strip()
+    if outcome != 'started':
+        process.wait()
+        raise OSError(outcome or 'worker supervisor exited before starting fleet-run')
+    return process.pid
+
+
 def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review,
              small_round=False, small_round_kind=None, read_only=False, force=None):
     if lane == 'checks':
@@ -315,20 +333,27 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
         request.extend(['--reviewed-family', family])
     if review:
         request.append('--review')
-    picked = subprocess.run(request, cwd=worktree, capture_output=True, text=True)
+    try:
+        picked = subprocess.run(request, cwd=worktree, capture_output=True, text=True)
+    except OSError as error:
+        picked = subprocess.CompletedProcess(request, 2, '', f'{error}\n')
     Path(prefix + '.pick.json').write_text(picked.stdout)
     log.write(picked.stderr)
     log.flush()
     if picked.returncode:
+        status = f'{bead}: bead status unchanged'
+        print(status, file=log)
         log.close()
         Path(prefix + '.exit').write_text(str(picked.returncode) + '\n')
+        if picked.stderr:
+            print(picked.stderr.rstrip(), file=sys.stderr)
+        print(status, file=sys.stderr)
         if 'Review blocked:' in picked.stderr:
             message = f'Review blocked: {bead}; lane: {lane}; ' + picked.stderr.strip()
-            notes = child.get('notes', '') or ''
-            subprocess.run(['bd', 'update', bead, '--status', 'blocked', '--notes',
-                            (notes + '\n' + message).strip()], cwd=worktree, env=env, check=True)
-        sys.stderr.write(picked.stderr)
+            subprocess.run(['bd', 'update', bead, '--append-notes', message],
+                           cwd=worktree, env=env, stdout=subprocess.DEVNULL)
         return picked.returncode
+    claimed = False
     try:
         pick = json.loads(picked.stdout)
         forced_model = (force or '').partition(':')[2]
@@ -402,16 +427,29 @@ def dispatch(bead, lane, extra, yolo, author_families, reviewed_families, review
         Path(prefix + '.command.json').write_text(json.dumps(command))
         subprocess.run(['bd', 'update', bead, '--claim'], cwd=worktree, env=env,
                        stdout=log, stderr=log, check=True)
-        process = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '_run', prefix],
-                         cwd=worktree, env=dict(env, ORCH_BEAD=bead), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         start_new_session=True)
-        Path(prefix + '.pid').write_text(str(process.pid) + '\n')
+        claimed = True
+        try:
+            pid = start_worker(prefix, worktree, dict(env, ORCH_BEAD=bead), log)
+        except OSError as error:
+            prior_status = child.get('status', 'open')
+            status = 'bead status unchanged'
+            if prior_status != 'in_progress':
+                restored = subprocess.run(['bd', 'update', bead, '--status', prior_status],
+                                          cwd=worktree, env=env, stdout=log, stderr=log)
+                status = (f'bead status restored to {prior_status}' if restored.returncode == 0
+                          else f'could not restore bead status to {prior_status}, see {prefix}.log')
+            message = f'{error}; {status}'
+            print(message, file=log)
+            raise ValueError(message) from error
+        Path(prefix + '.pid').write_text(str(pid) + '\n')
         if recovery:
             report['replacement'] = Path(prefix).name
             report['replacement_account'] = pick['wrapper']
             publish_report(previous_prefix, report)
-    except (ValueError, KeyError, OSError, subprocess.CalledProcessError):
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
         Path(prefix + '.exit').write_text('2\n')
+        if not claimed:
+            raise ValueError(f'{error}; bead status unchanged') from error
         raise
     finally:
         log.close()
@@ -450,20 +488,22 @@ def stop_group(process):
     return False
 
 
-def worker(prefix):
+def worker(prefix, launch_fd):
     job_path = Path(prefix + '.job.json')
-    if job_path.exists():
-        job = json.loads(job_path.read_text())
-        command = json.loads(Path(prefix + '.command.json').read_text())
+    job = json.loads(job_path.read_text()) if job_path.exists() else None
+    command = json.loads(Path(prefix + '.command.json').read_text())
+    with os.fdopen(launch_fd, 'w') as startup:
         try:
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=job is not None)
         except OSError as error:
-            print(error, file=sys.stderr)
-            report = dict(job, supervisor_status=2, child_status=None, stop_confirmed=False,
-                          completed_result=False, replacement=None)
-            publish_report(prefix, report)
-            Path(prefix + '.exit').write_text('2\n')
+            print(error, file=startup)
+            if job is not None:
+                report = dict(job, supervisor_status=2, child_status=None, stop_confirmed=False,
+                              completed_result=False, replacement=None)
+                publish_report(prefix, report)
             return 2
+        print('started', file=startup)
+    if job is not None:
         Path(prefix + '.pgid').write_text(str(process.pid) + '\n')
         timed_out, confirmed = False, False
         deadline = time.monotonic() + job['deadline_seconds']
@@ -485,13 +525,8 @@ def worker(prefix):
         print(supervisor_summary(prefix, report), end='', flush=True)
         Path(prefix + '.exit').write_text(str(code) + '\n')
         return code
-    try:
-        command = json.loads(Path(prefix + '.command.json').read_text())
-        code = subprocess.run(command, stdin=subprocess.DEVNULL).returncode
-        code = code if code >= 0 else 128 - code
-    except OSError as error:
-        print(error, file=sys.stderr)
-        code = 2
+    code = process.wait()
+    code = code if code >= 0 else 128 - code
     Path(prefix + '.exit').write_text(str(code) + '\n')
     return code
 
@@ -535,9 +570,11 @@ def results(beads, exact=False):
 
 def wait_run(run):
     _, directory = run_dir()
-    prefix = str(directory / run)
-    if not Path(prefix + '.log').exists():
+    attempts = records(directory, run)
+    if not attempts:
         raise ValueError('no recorded run')
+    log = attempts[-1]
+    prefix = str(log.with_suffix(''))
     while not Path(prefix + '.exit').exists():
         pid_file = Path(prefix + '.pid')
         if pid_file.exists():
@@ -551,7 +588,7 @@ def wait_run(run):
                     raise
                 record_lost_supervisor(prefix)
         time.sleep(.05)
-    return results([run], exact=True)
+    return results([log.stem], exact=True)
 
 
 def running_workers(directory):
@@ -904,7 +941,7 @@ def main():
     record.add_argument('run', type=identifier)
     result = sub.add_parser('result')
     result.add_argument('beads', nargs='+', type=identifier)
-    wait = sub.add_parser('wait', help='wait for one recorded run and deliver its supervisor summary and status')
+    wait = sub.add_parser('wait', help='wait for the latest attempt of a bead or a named retry')
     wait.add_argument('run', type=identifier)
     inspect = sub.add_parser('inspect', help='inspect stopped results and partial effects before manual replacement')
     inspect.add_argument('run', type=identifier)
@@ -929,6 +966,7 @@ def main():
                                     'unread worker states, a dispatched worker (ORCH_BEAD) its own bead; 15s bd budget')
     internal = sub.add_parser('_run')
     internal.add_argument('prefix')
+    internal.add_argument('launch_fd', type=int)
     args = parser.parse_args()
     try:
         if args.action == 'dispatch':
@@ -975,7 +1013,7 @@ def main():
             return orchestration_hook('stop')
         if args.action == 'compact':
             return compact_hook()
-        return worker(args.prefix)
+        return worker(args.prefix, args.launch_fd)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         detail = ' '.join(str(error).splitlines())
         if args.action == 'stop':
